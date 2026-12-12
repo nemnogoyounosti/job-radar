@@ -49,7 +49,7 @@ flowchart LR
 
 ## 🛠 Стек технологий
 
-- **Язык:** Python 3.12
+- **Язык:** Python 3.12 (совместимо с Python 3.10+)
 - **AI / LLM:** `google-genai` (`gemini-3.5-flash-lite`, строгий JSON-вывод, контроль лимитов и retry при временных сбоях)
 - **Сбор данных:** `requests`, `BeautifulSoup4`, `xml.etree.ElementTree`, `concurrent.futures` (параллельный опрос каналов)
 - **Хранение и дедупликация:** `SQLite` (уникальность по `(source, external_id)` + SHA-256 отпечаток `(название + компания)` для отлова дублей между разными площадками)
@@ -58,49 +58,138 @@ flowchart LR
 
 ---
 
-## ⚙️ Быстрый старт (локально)
+## 🔑 Шаг 1. Подготовка ключей и токенов (5 минут)
 
-1. **Клонируй репозиторий и создай виртуальное окружение:**
+Для базовой работы (Telegram + локальные Excel/CSV отчёты) нужны всего **3 обязательных значения**. Все они бесплатные.
+
+### 1. `GEMINI_API_KEY` — ключ от нейросети Google Gemini
+Нужен, чтобы AI оценивал вакансии от 0 до 100 и писал черновики сопроводительных писем.
+1. Перейди в [Google AI Studio](https://aistudio.google.com/apikey) и войди в свой Google-аккаунт.
+2. Нажми **Create API key** и скопируй полученный ключ (начинается на `AIza...`).
+
+### 2. `TELEGRAM_BOT_TOKEN` — токен твоего Telegram-бота
+Это «пароль» от бота, который будет присылать тебе карточки вакансий.
+1. Открой Telegram и найди официального бота `@BotFather`.
+2. Отправь команду `/newbot`.
+3. Придумай отображаемое имя бота (например, `Мой Радар Вакансий`) и уникальный username, обязательно оканчивающийся на `bot` (например, `my_job_radar_bot`).
+4. `@BotFather` пришлёт сообщение с токеном вида `1234567890:AAH...` — скопируй его.
+5. **Важно:** сразу перейди в созданного бота по ссылке от `@BotFather` и нажми кнопку **Start (`/start`)**. Без этого Telegram не разрешит боту писать тебе первым!
+
+### 3. `TELEGRAM_CHAT_ID` — твой личный ID в Telegram
+Это числовой адрес, куда бот будет слать сообщения.
+1. Найди в Telegram бота `@userinfobot` (или `@getmyid_bot`) и нажми `/start`.
+2. В ответе скопируй число из поля **Id** (например, `987654321`).
+
+---
+
+## 💻 Шаг 2. Запуск на своём ПК (локально)
+
+Убедись, что на компьютере установлен **Python 3.10+** и **Git**.
+
+1. **Скачай проект и установи зависимости:**
    ```bash
+   git clone https://github.com/nemnogoyounosti/job-radar.git
+   cd job-radar
+
    python -m venv .venv
-   # Windows:
+   # Активация на Windows (PowerShell / CMD):
    .venv\Scripts\activate
-   # macOS / Linux:
+   # Активация на macOS / Linux:
    source .venv/bin/activate
+
    pip install -r requirements.txt
    ```
 
-2. **Настрой ключи:**
-   Скопируй `.env.example` в `.env` и заполни минимум `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN` и `TELEGRAM_CHAT_ID`.
+2. **Создай файл `.env` с ключами:**
+   Скопируй шаблон `.env.example` и назови копию `.env`:
+   - Windows: `copy .env.example .env`
+   - macOS / Linux: `cp .env.example .env`
 
-3. **Подстрой источники и профиль под себя:**
-   Открой `config.yaml` — там задаются подключаемые источники, список открытых Telegram-каналов, поисковые запросы, стоп-слова, порог оценки (`min_score`) и профиль кандидата (`profile`).
+   Открой `.env` в любом редакторе и впиши свои значения (без пробелов вокруг знака `=`):
+   ```env
+   GEMINI_API_KEY=AIza...твой_ключ
+   GEMINI_MODEL=gemini-3.5-flash-lite
+   TELEGRAM_BOT_TOKEN=1234567890:AAH...твой_токен
+   TELEGRAM_CHAT_ID=987654321
+   TZ_OFFSET_HOURS=3
+   ```
+   > `TZ_OFFSET_HOURS` — смещение твоего часового пояса от UTC (`3` — Москва, `5` — Екатеринбург, `7` — Новосибирск/Красноярск).
 
-4. **Запусти пайплайн:**
+3. **Настрой профиль и поиск под себя (`config.yaml`):**
+   Открой `config.yaml` и отредактируй под своё резюме:
+   - `profile` — кто ты, твой стек, опыт и желаемый формат работы (на это опирается AI при оценке и написании писем);
+   - `search.queries` и `search.tg_keywords` — ключевые слова, по которым ищутся вакансии;
+   - `search.stop_words` — слова-исключения (вакансии с ними отсекаются до отправки в AI);
+   - `sources` — включение/выключение нужных источников и список открытых Telegram-каналов;
+   - `ai.min_score` — минимальный балл (`0–100`), начиная с которого карточка прилетит в Telegram (рекомендуется `55–65`).
+
+4. **Проверь и запусти пайплайн:**
    ```bash
-   # Тестовый прогон без отправки в Telegram и Google Sheets:
-   python main.py --dry-run --limit 5
-
-   # Проверка только парсеров без траты квоты AI:
+   # 1) Быстрая проверка парсеров без траты квоты AI и без отправки в Telegram:
    python main.py --dry-run --no-ai --limit 10
 
-   # Полный боевой запуск:
+   # 2) Тестовый прогон с AI-оценкой (вывод только в консоль и локальные файлы):
+   python main.py --dry-run --limit 5
+
+   # 3) Полный боевой запуск (с отправкой в Telegram и сохранением Excel/CSV в папку output/):
    python main.py
    ```
 
 ---
 
-## ☁️ Бесплатный автозапуск 24/7 через GitHub Actions
+## ☁️ Шаг 3. Бесплатный автозапуск 24/7 через GitHub Actions
 
-В репозитории уже лежит готовый workflow [`.github/workflows/job_radar.yml`](.github/workflows/job_radar.yml).
-1. Залей проект на GitHub.
-2. Перейди в **Settings → Secrets and variables → Actions → New repository secret** и добавь:
+Чтобы компьютер не приходилось держать включённым, проект умеет круглосуточно работать на бесплатных серверах GitHub с помощью готового сценария [`.github/workflows/job_radar.yml`](.github/workflows/job_radar.yml).
+
+1. Нажми кнопку **Fork** в правом верхнем углу этого репозитория, чтобы создать его копию в своём аккаунте GitHub (или загрузи код в свой репозиторий).
+2. Отредактируй `config.yaml` под своё резюме и сохрани изменения (commit).
+3. Перейди в своём репозитории в **Settings → Secrets and variables → Actions**.
+4. Нажми **New repository secret** и по очереди добавь 3 обязательных секрета (они хранятся в зашифрованном виде и никому не видны):
    - `GEMINI_API_KEY`
    - `TELEGRAM_BOT_TOKEN`
    - `TELEGRAM_CHAT_ID`
-   - *(опционально)* `GOOGLE_SHEETS_ID` и `GOOGLE_CREDENTIALS_JSON` (если нужна дополнительная выгрузка в Google Sheets)
-3. Вкладка **Actions → AI Job Radar Pipeline → Run workflow** — можно запустить вручную в любой момент, а по расписанию пайплайн работает **24/7** (каждые 20 минут в активные часы и раз в час ночью).
-4. **Google Sheets (опционально):** если переменные `GOOGLE_SHEETS_ID` и `GOOGLE_CREDENTIALS_JSON` не заданы, пайплайн полностью автономно работает через Telegram + Excel/CSV.
+   - *(опционально)* `GOOGLE_SHEETS_ID` и `GOOGLE_CREDENTIALS_JSON` — только если хочешь дублировать вакансии в Google Таблицы (см. Шаг 4).
+5. Открой вкладку **Actions** → если GitHub спросит разрешение на запуск workflows в форке, нажми зелёную кнопку **I understand my workflows, go ahead and enable them**.
+6. Выбери слева **AI Job Radar Pipeline** → нажми **Run workflow** для первого тестового запуска. Через 1–2 минуты в Telegram придёт дайджест!
+
+Дальше пайплайн будет запускаться сам **24/7** (каждые 20 минут в активные часы и раз в час ночью). База просмотренных вакансий (`vacancies.db`) автоматически сохраняется между запусками через `actions/cache`, поэтому дубли не приходят. Готовые Excel/CSV отчёты можно скачать прямо из результатов запуска в разделе **Artifacts**.
+
+---
+
+## 📊 Шаг 4. Подключение Google Sheets (опционально)
+
+> Если тебе достаточно Telegram + Excel/CSV — этот шаг можно полностью пропустить. Если переменные для Google Sheets пустые, модуль автоматически отключается.
+
+Если хочешь, чтобы все оценённые вакансии дополнительно складывались в онлайн-таблицу Google:
+
+1. **Создай сервисный аккаунт Google:**
+   - Перейди в [Google Cloud Console](https://console.cloud.google.com/) и создай новый проект (например, `job-radar`).
+   - В разделе **APIs & Services → Library** найди и включи два API: **Google Sheets API** и **Google Drive API**.
+   - Перейди в **IAM & Admin → Service Accounts** → нажми **Create Service Account**, задай имя и создай аккаунт.
+   - Открой созданный сервисный аккаунт → вкладка **Keys** → **Add Key → Create new key → JSON**. На компьютер скачается `.json` файл.
+2. **Создай таблицу и выдай доступ боту:**
+   - Создай новую Google Таблицу на [sheets.google.com](https://sheets.google.com/).
+   - Скопируй из скачанного JSON-файла поле `client_email` (выглядит примерно так: `bot-name@project.iam.gserviceaccount.com`).
+   - В Google Таблице нажми **Поделиться (Share)**, вставь этот `client_email` и выдай права **Редактор (Editor)**.
+   - Скопируй **ID таблицы** из адресной строки браузера — это набор символов между `/d/` и `/edit`:
+     `https://docs.google.com/spreadsheets/d/`**`ВОТ_ЭТОТ_ID`**`/edit`
+3. **Пропиши настройки:**
+   - **Локально на ПК:** положи скачанный JSON в папку проекта под именем `google_credentials.json` (файл уже добавлен в `.gitignore`, на GitHub он не утекёт), а в `.env` укажи:
+     ```env
+     GOOGLE_SHEETS_ID=твой_id_таблицы
+     GOOGLE_CREDENTIALS_JSON=google_credentials.json
+     ```
+   - **В GitHub Actions:** добавь в **Settings → Secrets and variables → Actions** два секрета:
+     - `GOOGLE_SHEETS_ID` — ID таблицы;
+     - `GOOGLE_CREDENTIALS_JSON` — **всё текстовое содержимое** скачанного `.json` файла целиком (скрипт сам распознает, передан путь к файлу или JSON-строка).
+
+---
+
+## 🛟 Частые вопросы (Troubleshooting)
+
+- **Ошибка Telegram `400 Bad Request: chat not found`:** ты забыл открыть своего нового бота в Telegram и нажать в нём кнопку **Start (`/start`)**, либо в `TELEGRAM_CHAT_ID` указан неверный ID.
+- **Собрано много вакансий, но в Telegram пришло 0 карточек:** проверь `profile`, `search.stop_words` и `ai.min_score` в `config.yaml`. Если порог слишком высокий, попробуй снизить `min_score` до `55`.
+- **Ошибка `429 RESOURCE_EXHAUSTED` от Gemini:** сработал минутный лимит бесплатного тарифа Google AI Studio. В пайплайн уже встроены паузы между запросами и автоматический повтор; при желании уменьши `ai.max_ai_per_run` в `config.yaml`.
 
 ---
 
@@ -115,6 +204,6 @@ flowchart LR
 ├── db.py                            # SQLite: двухуровневая дедупликация
 ├── ai_scorer.py                     # Скоринг 0–100 и генерация писем через Gemini
 ├── main.py                          # Главный оркестратор + CLI
-├── requirements.txt
-└── .env.example
+├── requirements.txt                 # Зависимости Python
+└── .env.example                     # Шаблон переменных окружения
 ```
