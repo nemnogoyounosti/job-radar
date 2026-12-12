@@ -16,7 +16,7 @@ import time
 import requests
 from bs4 import BeautifulSoup
 
-from sources.base import Vacancy
+from sources.base import Vacancy, interleave_groups
 
 logger = logging.getLogger(__name__)
 
@@ -57,12 +57,13 @@ def _fetch_via_api(
         "User-Agent": "VacancyRadarPortfolio/1.0 (https://github.com/nemnogoyounosti)",
         "Authorization": f"Bearer {access_token}",
     }
-    results: list[Vacancy] = []
+    groups: list[list[Vacancy]] = []
     seen_ids: set[str] = set()
 
     per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
 
     for query in queries:
+        query_items: list[Vacancy] = []
         params = {
             "host": host,
             "text": query,
@@ -84,15 +85,13 @@ def _fetch_via_api(
             logger.warning("%s (API): ошибка по запросу '%s': %s", source_name, query, exc)
             continue
 
-        added_for_query = 0
         for item in items:
-            if added_for_query >= per_query:
+            if len(query_items) >= per_query:
                 break
             ext_id = str(item.get("id") or "").strip()
             if not ext_id or ext_id in seen_ids:
                 continue
             seen_ids.add(ext_id)
-            added_for_query += 1
 
             snippet = item.get("snippet") or {}
             desc = f"Требования: {snippet.get('requirement') or ''} Обязанности: {snippet.get('responsibility') or ''}".strip()
@@ -100,7 +99,7 @@ def _fetch_via_api(
             schedule = (item.get("schedule") or {}).get("name") or ""
             location = f"{area} ({schedule})" if schedule else area
 
-            results.append(
+            query_items.append(
                 Vacancy(
                     source=source_name,
                     external_id=ext_id,
@@ -113,7 +112,9 @@ def _fetch_via_api(
                     description=desc[:2500],
                 )
             )
-    return results
+        if query_items:
+            groups.append(query_items)
+    return interleave_groups(groups)
 
 
 def _fetch_via_ssr(
@@ -124,12 +125,13 @@ def _fetch_via_ssr(
     remote_only: bool,
 ) -> list[Vacancy]:
     """Извлекает вакансии из встроенного SSR-JSON <template id='HH-Lux-InitialState'>."""
-    results: list[Vacancy] = []
+    groups: list[list[Vacancy]] = []
     seen_ids: set[str] = set()
 
     per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
 
     for query in queries:
+        query_items: list[Vacancy] = []
         params = {
             "text": query,
             "search_field": "name",
@@ -154,15 +156,13 @@ def _fetch_via_ssr(
             logger.warning("%s (SSR): ошибка по запросу '%s': %s", source_name, query, exc)
             continue
 
-        added_for_query = 0
         for item in vacs:
-            if added_for_query >= per_query:
+            if len(query_items) >= per_query:
                 break
             ext_id = str(item.get("vacancyId") or item.get("id") or "").strip()
             if not ext_id or ext_id in seen_ids:
                 continue
             seen_ids.add(ext_id)
-            added_for_query += 1
 
             title = str(item.get("name") or "Без названия").strip()
             company = str((item.get("company") or {}).get("name") or "Не указана").strip()
@@ -182,7 +182,7 @@ def _fetch_via_ssr(
 
             pub_time = (item.get("publicationTime") or {}).get("$") or ""
 
-            results.append(
+            query_items.append(
                 Vacancy(
                     source=source_name,
                     external_id=ext_id,
@@ -195,9 +195,11 @@ def _fetch_via_ssr(
                     description=" | ".join(desc_parts)[:2500],
                 )
             )
-        time.sleep(0.4)
+        if query_items:
+            groups.append(query_items)
+        time.sleep(0.25)
 
-    return results
+    return interleave_groups(groups)
 
 
 def _fetch_hh_family(

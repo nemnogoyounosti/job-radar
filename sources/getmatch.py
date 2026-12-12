@@ -6,7 +6,7 @@ import logging
 
 import requests
 
-from sources.base import Vacancy, clean_html
+from sources.base import Vacancy, clean_html, compile_keyword_patterns, matches_keywords
 
 logger = logging.getLogger(__name__)
 
@@ -37,13 +37,7 @@ def fetch_getmatch(queries: list[str], max_items: int = 15, remote_only: bool = 
         logger.warning("Getmatch: ошибка загрузки: %s", exc)
         return []
 
-    # Разбиваем запросы на отдельные значимые слова для мягкого поиска по карточке
-    keywords = {
-        word.lower()
-        for q in queries
-        for word in q.split()
-        if len(word) >= 2
-    }
+    compiled_keywords = compile_keyword_patterns(queries)
 
     results: list[Vacancy] = []
     for item in offers:
@@ -53,9 +47,9 @@ def fetch_getmatch(queries: list[str], max_items: int = 15, remote_only: bool = 
         title = str(item.get("position") or "").strip()
         stack = " ".join(str(t) for t in (item.get("stack") or []))
         desc = clean_html(str(item.get("offer_description") or ""))
-        searchable = f"{title} {stack} {desc}".lower()
+        searchable = f"{title} {stack} {desc}"
 
-        if keywords and not any(kw in searchable for kw in keywords):
+        if not matches_keywords(searchable, compiled_keywords):
             continue
 
         is_remote = "remote" in str(item.get("remote_options") or "").lower()

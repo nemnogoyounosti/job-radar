@@ -9,7 +9,7 @@ import time
 import requests
 from bs4 import BeautifulSoup
 
-from sources.base import Vacancy
+from sources.base import Vacancy, interleave_groups
 
 logger = logging.getLogger(__name__)
 
@@ -24,12 +24,12 @@ HEADERS = {
 
 
 def fetch_rabota(queries: list[str], max_items: int = 15, remote_only: bool = False) -> list[Vacancy]:
-    results: list[Vacancy] = []
+    groups: list[list[Vacancy]] = []
     seen_ids: set[str] = set()
-
     per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
 
     for query in queries:
+        query_items: list[Vacancy] = []
         params = {"query": query, "sort": "relevance"}
         if remote_only:
             params["remote"] = "true"
@@ -43,9 +43,8 @@ def fetch_rabota(queries: list[str], max_items: int = 15, remote_only: bool = Fa
             continue
 
         links = soup.find_all("a", href=re.compile(r"/vacancy/\d+"))
-        added_for_query = 0
         for link in links:
-            if added_for_query >= per_query:
+            if len(query_items) >= per_query:
                 break
             href = str(link.get("href") or "")
             m = re.search(r"/vacancy/(\d+)", href)
@@ -59,13 +58,12 @@ def fetch_rabota(queries: list[str], max_items: int = 15, remote_only: bool = Fa
             if len(title) < 4:
                 continue
             seen_ids.add(ext_id)
-            added_for_query += 1
 
             card = link.find_parent("article") or link.parent.parent
             card_text = card.get_text(" | ", strip=True) if card else title
             clean_url = f"https://www.rabota.ru/vacancy/{ext_id}/"
 
-            results.append(
+            query_items.append(
                 Vacancy(
                     source="rabota",
                     external_id=ext_id,
@@ -78,7 +76,10 @@ def fetch_rabota(queries: list[str], max_items: int = 15, remote_only: bool = Fa
                     description=card_text[:2000],
                 )
             )
-        time.sleep(0.3)
+        if query_items:
+            groups.append(query_items)
+        time.sleep(0.2)
 
+    results = interleave_groups(groups)
     logger.info("Работа.ру: собрано %d вакансий", len(results))
     return results

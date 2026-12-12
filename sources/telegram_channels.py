@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from bs4 import BeautifulSoup
 
-from sources.base import Vacancy
+from sources.base import Vacancy, compile_keyword_patterns, matches_keywords, normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -56,8 +56,8 @@ def _extract_title(text: str) -> str:
 
 def _fetch_single_channel(
     channel: str,
-    keywords: set[str],
-    max_per_channel: int = 5,
+    compiled_keywords: tuple[list[re.Pattern[str]], list[str]],
+    max_per_channel: int = 6,
 ) -> list[Vacancy]:
     url = f"https://t.me/s/{channel}"
     try:
@@ -87,10 +87,10 @@ def _fetch_single_channel(
         if len(raw_text) < 40:
             continue
 
-        low = raw_text.lower()
+        low = normalize_text(raw_text)
         if not any(marker in low for marker in JOB_MARKERS):
             continue
-        if keywords and not any(kw in low for kw in keywords):
+        if not matches_keywords(raw_text, compiled_keywords):
             continue
 
         time_el = wrap.select_one("time")
@@ -116,24 +116,19 @@ def _fetch_single_channel(
 def fetch_telegram_channels(
     channels: list[str],
     queries: list[str],
-    max_items: int = 60,
-    max_per_channel: int = 4,
+    max_items: int = 120,
+    max_per_channel: int = 6,
 ) -> list[Vacancy]:
     """Параллельно парсит последние посты всех открытых Telegram-каналов."""
     if not channels:
         return []
 
-    keywords = {
-        word.lower()
-        for q in queries
-        for word in q.split()
-        if len(word) >= 2
-    }
+    compiled_keywords = compile_keyword_patterns(queries)
 
     results: list[Vacancy] = []
     with ThreadPoolExecutor(max_workers=8) as pool:
         futures = {
-            pool.submit(_fetch_single_channel, ch, keywords, max_per_channel): ch
+            pool.submit(_fetch_single_channel, ch, compiled_keywords, max_per_channel): ch
             for ch in channels
         }
         for fut in as_completed(futures):
