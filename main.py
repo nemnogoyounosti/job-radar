@@ -2,7 +2,7 @@
 
 Запуск:
   python main.py                  # Полный боевой запуск
-  python main.py --dry-run        # Тестовый прогон без отправки в Telegram и Google Sheets
+  python main.py --dry-run        # Тестовый прогон без записи в БД, Telegram и Google Sheets
   python main.py --limit 3        # Ограничить AI-анализ первыми 3 новыми вакансиями
   python main.py --no-ai --dry-run # Проверка только парсеров и выгрузки в Excel/CSV
 """
@@ -22,7 +22,14 @@ from db import VacancyDB, make_fingerprint
 from exporters.file_exporter import export_csv, export_excel
 from exporters.sheets_exporter import GoogleSheetsExporter
 from exporters.telegram_notifier import TelegramNotifier
-from sources.base import Vacancy, has_stop_word
+from sources.base import (
+    Vacancy,
+    has_stop_word,
+    is_real_company,
+    is_salary_too_low,
+    is_wrong_city_office,
+)
+from sources.enricher import enrich_vacancies
 from sources.geekjob import fetch_geekjob
 from sources.getmatch import fetch_getmatch
 from sources.habr import fetch_habr
@@ -49,27 +56,38 @@ def collect_vacancies(settings: Settings) -> list[Vacancy]:
     """Собирает вакансии со всех включённых в config.yaml источников."""
     all_items: list[Vacancy] = []
     enabled = settings.enabled_sources
+    broad_keywords = settings.tg_keywords or settings.queries
 
     if enabled.get("habr", True):
         all_items.extend(fetch_habr(settings.queries, settings.max_per_source, settings.remote_only))
     if enabled.get("geekjob", True):
-        all_items.extend(fetch_geekjob(settings.queries, settings.max_per_source, settings.remote_only))
+        all_items.extend(fetch_geekjob(broad_keywords, max_items=60, remote_only=settings.remote_only))
     if enabled.get("getmatch", True):
-        gm_queries = settings.tg_keywords or settings.queries
-        all_items.extend(fetch_getmatch(gm_queries, settings.max_per_source, settings.remote_only))
+        all_items.extend(fetch_getmatch(broad_keywords, max_items=40, remote_only=settings.remote_only))
     if enabled.get("telegram", True):
-        tg_limit = max(settings.max_per_source * 5, 75)
-        tg_queries = settings.tg_keywords or settings.queries
+        tg_limit = max(settings.max_per_source * 2, 140)
         all_items.extend(
-            fetch_telegram_channels(settings.telegram_channels, tg_queries, max_items=tg_limit)
+            fetch_telegram_channels(settings.telegram_channels, broad_keywords, max_items=tg_limit)
         )
     if enabled.get("hh", True):
         all_items.extend(
-            fetch_hh(settings.queries, settings.hh_access_token, settings.max_per_source, settings.remote_only)
+            fetch_hh(
+                settings.queries,
+                settings.hh_access_token,
+                settings.max_per_source,
+                settings.remote_only,
+                fulltext_queries=settings.fulltext_queries,
+            )
         )
     if enabled.get("zarplata", True):
         all_items.extend(
-            fetch_zarplata(settings.queries, settings.hh_access_token, settings.max_per_source, settings.remote_only)
+            fetch_zarplata(
+                settings.queries,
+                settings.hh_access_token,
+                settings.max_per_source,
+                settings.remote_only,
+                fulltext_queries=settings.fulltext_queries,
+            )
         )
     if enabled.get("superjob", True):
         all_items.extend(fetch_superjob(settings.queries, settings.max_per_source, settings.remote_only))
@@ -77,6 +95,21 @@ def collect_vacancies(settings: Settings) -> list[Vacancy]:
         all_items.extend(fetch_rabota(settings.queries, settings.max_per_source, settings.remote_only))
 
     return all_items
+
+
+def _save_prefiltered_skip(db: VacancyDB, vac: Vacancy, reason: str, now_str: str) -> None:
+    """Сохраняет отсеянную до AI вакансию (score=0), чтобы не скачивать её заново в следующих запусках."""
+    db.save_vacancy(
+        {
+            **vac.to_dict(),
+            "score": 0,
+            "summary": reason,
+            "pros": "",
+            "cons": reason,
+            "cover_letter": "",
+            "created_at": now_str,
+        }
+    )
 
 
 def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = False) -> None:
@@ -92,39 +125,46 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
     raw_vacancies = collect_vacancies(settings)
     logger.info("Всего собрано сырых вакансий: %d", len(raw_vacancies))
 
-    # 2. Фильтр стоп-слов и дедупликация по БД (и внутри текущего прогона, включая кросс-площадочные дубли)
+    # 2. Первичная очистка: дубли, стоп-слова, явно низкая ЗП (< min_salary_rub)
     fresh_vacancies: list[Vacancy] = []
     batch_keys: set[tuple[str, str]] = set()
     batch_fps: set[str] = set()
     skipped_stop = 0
     skipped_dup = 0
+    skipped_low_sal = 0
 
     for vac in raw_vacancies:
         key = (vac.source, vac.external_id)
-        fp = make_fingerprint(vac.title, vac.company)
-        has_company = bool(vac.company and vac.company != "Не указана")
-        if key in batch_keys or (has_company and fp in batch_fps):
+        real_comp = is_real_company(vac.company)
+        fp = make_fingerprint(vac.title, vac.company) if real_comp else ""
+
+        if key in batch_keys or (real_comp and fp in batch_fps):
             skipped_dup += 1
             continue
         if has_stop_word(vac.title, settings.stop_words):
             skipped_stop += 1
             continue
+        if is_salary_too_low(vac.salary, settings.min_salary_rub):
+            skipped_low_sal += 1
+            continue
         if db.is_seen(vac.source, vac.external_id, vac.title, vac.company):
             skipped_dup += 1
             continue
+
         batch_keys.add(key)
-        if has_company:
+        if real_comp:
             batch_fps.add(fp)
         fresh_vacancies.append(vac)
 
     logger.info(
-        "После фильтрации: новых=%d (отброшено стоп-словами=%d, дубли=%d)",
+        "После первичной фильтрации: новых=%d (стоп-слова=%d, низкая ЗП=%d, дубли=%d)",
         len(fresh_vacancies),
         skipped_stop,
+        skipped_low_sal,
         skipped_dup,
     )
 
-    # 3. Равномерно перемешиваем по источникам (round-robin), чтобы в лимит AI попали все площадки
+    # 3. Равномерная балансировка между всеми площадками (round-robin)
     buckets: dict[str, list[Vacancy]] = {}
     for vac in fresh_vacancies:
         bucket_key = vac.source.split(":")[0]
@@ -137,7 +177,30 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
                 balanced.append(buckets[key].pop(0))
 
     max_to_analyze = limit if limit is not None else settings.max_ai_per_run
-    to_analyze = balanced[:max_to_analyze]
+    # Берём пул с запасом (+50%), параллельно подгружаем полные описания со страниц,
+    # а затем отсекаем вакансии "строго офис в чужом городе" ДО траты квоты Gemini
+    pool_size = min(len(balanced), max(max_to_analyze + 15, int(max_to_analyze * 1.5)))
+    enriched_pool = enrich_vacancies(balanced[:pool_size])
+
+    to_analyze: list[Vacancy] = []
+    skipped_geo = 0
+    for vac in enriched_pool:
+        if is_wrong_city_office(vac.location, vac.title, vac.description):
+            skipped_geo += 1
+            if not dry_run:
+                _save_prefiltered_skip(db, vac, "Отсеяно до AI: офис не в Новосибирске без удалёнки", now_str)
+            continue
+        if is_salary_too_low(vac.salary, settings.min_salary_rub):
+            skipped_low_sal += 1
+            if not dry_run:
+                _save_prefiltered_skip(db, vac, f"Отсеяно до AI: зарплата ниже {settings.min_salary_rub} ₽", now_str)
+            continue
+        to_analyze.append(vac)
+        if len(to_analyze) >= max_to_analyze:
+            break
+
+    if skipped_geo:
+        logger.info("Отсеяно после чтения полного текста (чужой город без удалёнки): %d", skipped_geo)
 
     scorer = AIScorer(
         api_key="" if no_ai else settings.gemini_api_key,
@@ -147,7 +210,7 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
 
     processed: list[dict[str, Any]] = []
     for idx, vac in enumerate(to_analyze, start=1):
-        logger.info("[%d/%d] Оценка: %s (%s)", idx, len(to_analyze), vac.title[:60], vac.source)
+        logger.info("[%d/%d] AI-оценка: %s (%s)", idx, len(to_analyze), vac.title[:60], vac.source)
         res = scorer.score_vacancy(vac)
         record = {
             **vac.to_dict(),
@@ -165,39 +228,40 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
         if not no_ai and settings.gemini_api_key and idx < len(to_analyze):
             time.sleep(4.2)
 
-    # Сортируем по убыванию оценки
     processed.sort(key=lambda x: int(x.get("score", 0)), reverse=True)
-    matched = [item for item in processed if int(item.get("score", 0)) >= settings.min_score]
+    matched_this_run = [item for item in processed if int(item.get("score", 0)) >= settings.min_score]
     logger.info(
-        "Оценено AI: %d | Прошли порог (>= %d): %d",
+        "Оценено AI: %d | Новых прошли порог (>= %d): %d",
         len(processed),
         settings.min_score,
-        len(matched),
+        len(matched_this_run),
     )
 
-    # 4. Локальный Excel и CSV-отчёт (всегда обновляем)
+    # 4. Локальный Excel и CSV-отчёт
     all_rows = processed if dry_run else db.get_all_vacancies(limit=500)
     if all_rows:
         export_csv(all_rows, settings.output_dir / "vacancies.csv")
         export_excel(all_rows, settings.output_dir / "vacancies.xlsx")
 
-    # 5. Внешние доставки (Telegram + Google Sheets) — только если не dry_run
+    # 5. Доставка без потерь: берём ВСЕ неотправленные подходящие вакансии из очереди БД
     if dry_run:
         logger.info("Режим --dry-run: отправка в Telegram и Google Sheets пропущена.")
-        for item in processed[:5]:
+        for item in processed[:8]:
             logger.info(
-                "  [score=%d] %s | %s | %s",
+                "  [score=%d] %s | %s | %s | %s",
                 item["score"],
-                item["title"][:55],
+                item["title"][:50],
+                item["location"][:25],
                 item["source"],
                 item["url"],
             )
     else:
+        delivery_queue = db.get_unsent_matched(settings.min_score, limit=60)
         notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
         sent = notifier.send_digest(
             total_collected=len(raw_vacancies),
             new_analyzed=len(processed),
-            top_vacancies=matched,
+            top_vacancies=delivery_queue,
             max_cards=settings.max_telegram_cards,
         )
         for item in sent:
@@ -208,15 +272,16 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
             credentials_source=settings.google_credentials_json,
             base_dir=BASE_DIR,
         )
-        exported = sheets.append_vacancies(matched)
+        exported = sheets.append_vacancies(matched_this_run)
         for item in exported:
             db.mark_exported_sheets(item["source"], item["external_id"])
 
     stats = db.get_stats()
     logger.info(
-        "=== Готово! Всего в базе: %d вакансий (отправлено в Telegram: %d) ===",
+        "=== Готово! В базе: %d | Отправлено в TG: %d | В очереди на досыл: %d ===",
         stats["total"],
         stats["sent_to_telegram"],
+        stats["queued"],
     )
 
 

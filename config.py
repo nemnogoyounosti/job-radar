@@ -28,13 +28,15 @@ class Settings:
 
     # Настройки из config.yaml
     queries: list[str] = field(default_factory=list)
+    fulltext_queries: list[str] = field(default_factory=list)
     tg_keywords: list[str] = field(default_factory=list)
     stop_words: list[str] = field(default_factory=list)
     remote_only: bool = False
-    max_per_source: int = 15
-    min_score: int = 65
-    max_telegram_cards: int = 5
-    max_ai_per_run: int = 20
+    min_salary_rub: int = 60000
+    max_per_source: int = 90
+    min_score: int = 55
+    max_telegram_cards: int = 10
+    max_ai_per_run: int = 45
     enabled_sources: dict[str, bool] = field(default_factory=dict)
     telegram_channels: list[str] = field(default_factory=list)
     profile: str = ""
@@ -66,13 +68,15 @@ def load_settings(config_path: Path | None = None) -> Settings:
         google_credentials_json=os.getenv("GOOGLE_CREDENTIALS_JSON", "google_credentials.json").strip(),
         tz_offset_hours=int(os.getenv("TZ_OFFSET_HOURS", "7")),
         queries=[str(q).strip() for q in search_cfg.get("queries", []) if str(q).strip()],
+        fulltext_queries=[str(q).strip() for q in search_cfg.get("fulltext_queries", []) if str(q).strip()],
         tg_keywords=[str(k).strip().lower() for k in search_cfg.get("tg_keywords", []) if str(k).strip()],
         stop_words=[str(w).strip().lower() for w in search_cfg.get("stop_words", []) if str(w).strip()],
         remote_only=bool(search_cfg.get("remote_only", False)),
-        max_per_source=int(search_cfg.get("max_per_source", 15)),
-        min_score=int(scoring_cfg.get("min_score", 65)),
-        max_telegram_cards=int(scoring_cfg.get("max_telegram_cards", 5)),
-        max_ai_per_run=int(scoring_cfg.get("max_ai_per_run", 20)),
+        min_salary_rub=int(search_cfg.get("min_salary_rub", 60000)),
+        max_per_source=int(search_cfg.get("max_per_source", 90)),
+        min_score=int(scoring_cfg.get("min_score", 55)),
+        max_telegram_cards=int(scoring_cfg.get("max_telegram_cards", 10)),
+        max_ai_per_run=int(scoring_cfg.get("max_ai_per_run", 45)),
         enabled_sources={k: bool(v) for k, v in sources_cfg.get("enabled", {}).items()},
         telegram_channels=[
             str(ch).strip().lstrip("@")

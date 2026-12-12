@@ -1,4 +1,4 @@
-"""Отправка сводки и карточек лучших вакансий в Telegram с защитой от спама."""
+"""Отправка сводки и карточек лучших вакансий в Telegram с очередью без потерь и рубриками."""
 
 from __future__ import annotations
 
@@ -15,6 +15,24 @@ logger = logging.getLogger(__name__)
 
 def _esc(text: str) -> str:
     return html.escape(str(text or ""), quote=False)
+
+
+def _detect_category(title: str, summary: str) -> str:
+    """Определяет наглядную рубрику карточки для быстрого чтения с экрана телефона."""
+    low = f"{title} {summary}".lower().replace("ё", "е")
+    ai_markers = (
+        "ai", "ии", "нейросет", "llm", "gpt", "claude", "cursor", "lovable",
+        "вайбкод", "vibe", "промт", "промпт", "prompt", "бот", "telegram",
+        "автоматизат", "автоматизац", "n8n", "make", "zapier", "агент",
+    )
+    admin_markers = (
+        "администратор", "контент", "интегратор", "интеграц", "crm", "веб-мастер", "вебмастер",
+    )
+    if any(m in low for m in ai_markers):
+        return "🤖 AI / Боты / Автоматизация"
+    if any(m in low for m in admin_markers):
+        return "🛠 Админ / Контент / Интеграции"
+    return "🌐 Сайты / Вёрстка / Frontend"
 
 
 def _extract_tg_contacts(description: str, source: str) -> list[str]:
@@ -62,7 +80,6 @@ class TelegramNotifier:
         try:
             resp = requests.post(url, json=payload, timeout=15)
             if not resp.ok:
-                # Никогда не логируем URL с токеном бота — только статус и текст причины
                 try:
                     desc = resp.json().get("description", resp.text[:200])
                 except Exception:
@@ -84,28 +101,28 @@ class TelegramNotifier:
         total_collected: int,
         new_analyzed: int,
         top_vacancies: list[dict[str, Any]],
-        max_cards: int = 5,
+        max_cards: int = 10,
     ) -> list[dict[str, Any]]:
-        """Отправляет общую сводку и не более max_cards лучших карточек. Возвращает отправленные."""
+        """Отправляет сводку и до max_cards лучших карточек. Остаток очереди дошлётся через 20 минут."""
         if not self.is_configured:
             logger.info("Telegram не настроен (нет TELEGRAM_BOT_TOKEN или TELEGRAM_CHAT_ID) — пропуск отправки.")
             return []
 
         if not top_vacancies:
-            logger.info("Подходящих вакансий выше порога нет — не беспокоим Telegram.")
+            logger.info("Подходящих вакансий для отправки сейчас нет — не спамим в Telegram.")
             return []
 
         to_send = top_vacancies[:max_cards]
-        hidden_count = max(0, len(top_vacancies) - len(to_send))
+        queued_for_next = max(0, len(top_vacancies) - len(to_send))
 
         summary_text = (
-            f"📡 <b>AI-Радар вакансий: свежий дайджест</b>\n\n"
-            f"• Собрано с площадок: <b>{total_collected}</b>\n"
+            f"📡 <b>AI-Радар вакансий: свежий улов</b>\n\n"
+            f"• Проверено с площадок: <b>{total_collected}</b>\n"
             f"• Новых оценено AI: <b>{new_analyzed}</b>\n"
-            f"• Прошли порог совпадения: <b>{len(top_vacancies)}</b>\n"
+            f"• Отправляю сейчас: <b>{len(to_send)}</b>"
         )
-        if hidden_count > 0:
-            summary_text += f"• Показываю топ-<b>{len(to_send)}</b> (ещё {hidden_count} сохранены в таблицу/Excel).\n"
+        if queued_for_next > 0:
+            summary_text += f"\n• В очереди на следующий выпуск (через 20 мин): <b>{queued_for_next}</b> (ничего не пропадёт)"
 
         self._send_message(summary_text)
         time.sleep(0.4)
@@ -113,7 +130,9 @@ class TelegramNotifier:
         sent_items: list[dict[str, Any]] = []
         for idx, vac in enumerate(to_send, start=1):
             badge = _score_badge(int(vac.get("score", 0)))
+            cat = _detect_category(str(vac.get("title", "")), str(vac.get("summary", "")))
             card = (
+                f"{cat}\n"
                 f"<b>{idx}. {_esc(vac['title'])}</b>\n"
                 f"🏢 {_esc(vac['company'])} | 🔎 {_esc(vac['source'])}\n"
                 f"💰 {_esc(vac['salary'])} | 📍 {_esc(vac['location'])}\n"
@@ -136,5 +155,5 @@ class TelegramNotifier:
                 sent_items.append(vac)
             time.sleep(0.5)
 
-        logger.info("Telegram: отправлено карточек: %d", len(sent_items))
+        logger.info("Telegram: отправлено карточек: %d (в очереди на досыл: %d)", len(sent_items), queued_for_next)
         return sent_items

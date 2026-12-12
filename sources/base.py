@@ -1,4 +1,4 @@
-"""Общая модель вакансии и вспомогательные функции очистки текста."""
+"""Общая модель вакансии, нормализация текста и быстрые фильтры (ключевые слова, ЗП, география)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from bs4 import BeautifulSoup
+
+PLACEHOLDER_COMPANIES = (
+    "не указана",
+    "см. superjob",
+    "см. работа.ру",
+)
 
 
 @dataclass
@@ -36,7 +42,17 @@ class Vacancy:
         }
 
 
-def clean_html(text: str, max_len: int = 2500) -> str:
+def is_real_company(company: str) -> bool:
+    """Проверяет, является ли название компании настоящим, а не технической заглушкой источника."""
+    norm = normalize_text(company).strip()
+    if not norm or norm in PLACEHOLDER_COMPANIES:
+        return False
+    if norm.startswith("telegram @") or norm.startswith("см. "):
+        return False
+    return True
+
+
+def clean_html(text: str, max_len: int = 3200) -> str:
     """Убирает HTML-теги и лишние пробелы из описания вакансии."""
     if not text:
         return ""
@@ -100,4 +116,108 @@ def has_stop_word(title: str, stop_words: list[str]) -> bool:
         norm_w = normalize_text(word)
         if norm_w and norm_w in low:
             return True
+    return False
+
+
+def is_salary_too_low(salary_text: str, min_rub: int = 60000) -> bool:
+    """Отсекает вакансии с явно низкой рублёвой вилкой (потолок < min_rub).
+
+    Если зарплата не указана или указана в иностранной валюте ($, €, USD, EUR, KZT) — НЕ отсекает.
+    """
+    if not salary_text:
+        return False
+    norm = normalize_text(salary_text)
+    if any(x in norm for x in ("не указан", "см.", "договор")):
+        return False
+    # Иностранные валюты не трогаем рублёвым порогом
+    if any(cur in norm for cur in ("usd", "eur", "$", "€", "kzt", "byn", "usdt")):
+        return False
+    if not any(cur in norm for cur in ("rur", "rub", "₽", "руб")):
+        return False
+
+    # Ищем числа (учитывая пробелы внутри тысяч: "45 000", "60000", "50к")
+    cleaned = re.sub(r"(\d)\s+(\d{3})\b", r"\1\2", norm)
+    cleaned = re.sub(r"(\d)\s+(\d{3})\b", r"\1\2", cleaned)
+    nums = [int(n) for n in re.findall(r"\b(\d{4,7})\b", cleaned)]
+    if not nums:
+        return False
+
+    # Если это диапазон "40000–70000" или "до 50000" — смотрим на верхнюю границу
+    if "–" in cleaned or "-" in cleaned or "до " in cleaned:
+        return max(nums) < min_rub
+
+    # Если указано только "от 35000" без потолка: отсекаем только совсем низкие (< 45 000)
+    if "от " in cleaned:
+        return max(nums) < int(min_rub * 0.75)
+
+    return max(nums) < min_rub
+
+
+REMOTE_MARKERS = (
+    "удален",
+    "remote",
+    "из дома",
+    "из любой точки",
+    "дистанцион",
+    "work from home",
+    "wfh",
+)
+
+ALLOWED_LOCAL_MARKERS = (
+    "новосибирск",
+    "академгородок",
+    "нск",
+    "кольцово",
+    "бердск",
+)
+
+FOREIGN_OFFICE_CITIES = (
+    "москва",
+    "санкт-петербург",
+    "петербург",
+    "спб",
+    "екатеринбург",
+    "казань",
+    "нижний новгород",
+    "краснодар",
+    "самара",
+    "ростов",
+    "воронеж",
+    "пермь",
+    "уфа",
+    "челябинск",
+    "красноярск",
+    "омск",
+    "томск",
+    "барнаул",
+    "тюмень",
+    "владивосток",
+    "хабаровск",
+    "сочи",
+    "калининград",
+    "минск",
+    "алматы",
+    "астана",
+    "ташкент",
+)
+
+
+def is_wrong_city_office(location: str, title: str, description: str) -> bool:
+    """Возвращает True, если вакансия явно в чужом городе БЕЗ упоминания удалёнки."""
+    loc_norm = normalize_text(location)
+    full_norm = normalize_text(f"{location} {title} {description}")
+
+    # Если где-либо есть маркер удалёнки или Новосибирска — вакансия подходит по географии
+    if any(m in full_norm for m in REMOTE_MARKERS):
+        return False
+    if any(c in full_norm for c in ALLOWED_LOCAL_MARKERS):
+        return False
+
+    # Если в поле локации явно стоит другой город, а про удалёнку ни слова ни в локации, ни в полном тексте
+    if any(city in loc_norm for city in FOREIGN_OFFICE_CITIES):
+        # Отсекаем только тогда, когда у нас уже есть достаточное описание (>= 250 символов),
+        # чтобы случайно не выкинуть короткий сниппет до подгрузки полного текста
+        if len(description or "") >= 250 or "офис" in full_norm or "на месте работодателя" in full_norm:
+            return True
+
     return False

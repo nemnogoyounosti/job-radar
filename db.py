@@ -1,4 +1,4 @@
-"""SQLite-хранилище для дедупликации и истории обработанных вакансий."""
+"""SQLite-хранилище для дедупликации, очереди отправки без потерь и истории вакансий."""
 
 from __future__ import annotations
 
@@ -9,11 +9,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from sources.base import is_real_company
+
 
 def make_fingerprint(title: str, company: str) -> str:
     """Создаёт стабильный отпечаток (название + компания), чтобы ловить дубли между разными сайтами."""
-    norm = f"{title} {company}".lower()
-    norm = re.sub(r"[^a-zа-яё0-9]+", " ", norm).strip()
+    norm = f"{title} {company}".lower().replace("ё", "е")
+    norm = re.sub(r"[^a-zа-я0-9]+", " ", norm).strip()
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:24]
 
 
@@ -64,24 +66,37 @@ class VacancyDB:
             )
 
     def is_seen(self, source: str, external_id: str, title: str, company: str) -> bool:
-        """Проверяет, видели ли мы уже эту вакансию (по ID в источнике или по отпечатку)."""
-        fp = make_fingerprint(title, company)
+        """Проверяет, видели ли мы уже эту вакансию (по ID в источнике или по реальному отпечатку)."""
         with self._connect() as conn:
-            row = conn.execute(
-                """
-                SELECT 1 FROM vacancies
-                WHERE (source = ? AND external_id = ?)
-                   OR (fingerprint = ? AND company != '' AND company != 'Не указана')
-                LIMIT 1
-                """,
-                (source, external_id, fp),
-            ).fetchone()
+            if is_real_company(company):
+                fp = make_fingerprint(title, company)
+                row = conn.execute(
+                    """
+                    SELECT 1 FROM vacancies
+                    WHERE (source = ? AND external_id = ?)
+                       OR fingerprint = ?
+                    LIMIT 1
+                    """,
+                    (source, external_id, fp),
+                ).fetchone()
+            else:
+                # Для источников с технической заглушкой компании ("См. SuperJob", "Telegram @...")
+                # проверяем строго по уникальному ID, чтобы не склеивать разные компании
+                row = conn.execute(
+                    "SELECT 1 FROM vacancies WHERE source = ? AND external_id = ? LIMIT 1",
+                    (source, external_id),
+                ).fetchone()
             return row is not None
 
     def save_vacancy(self, data: dict[str, Any]) -> int:
         """Сохраняет обработанную вакансию и возвращает её ID."""
         now_iso = datetime.now(self.tz).isoformat(timespec="seconds")
-        fp = make_fingerprint(data.get("title", ""), data.get("company", ""))
+        comp = data.get("company", "Не указана")
+        fp = (
+            make_fingerprint(data.get("title", ""), comp)
+            if is_real_company(comp)
+            else f"id:{data['source']}:{data['external_id']}"
+        )
         with self._connect() as conn:
             cur = conn.execute(
                 """
@@ -97,7 +112,7 @@ class VacancyDB:
                     data["external_id"],
                     fp,
                     data["title"],
-                    data.get("company", "Не указана"),
+                    comp,
                     data.get("salary", "Не указана"),
                     data.get("location", "Не указан"),
                     data["url"],
@@ -115,6 +130,22 @@ class VacancyDB:
             )
             return int(cur.lastrowid or 0)
 
+    def get_unsent_matched(self, min_score: int, limit: int = 50) -> list[dict[str, Any]]:
+        """Возвращает все подходящие вакансии (>= min_score), которые ещё не были отправлены в Telegram."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT source, external_id, title, company, salary, location, url,
+                       published_at, description, score, summary, pros, cons, cover_letter, created_at
+                FROM vacancies
+                WHERE score >= ? AND sent_to_telegram = 0
+                ORDER BY score DESC, id DESC
+                LIMIT ?
+                """,
+                (min_score, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def mark_sent_telegram(self, source: str, external_id: str) -> None:
         with self._connect() as conn:
             conn.execute(
@@ -130,13 +161,14 @@ class VacancyDB:
             )
 
     def get_all_vacancies(self, limit: int = 500) -> list[dict[str, Any]]:
-        """Возвращает все сохранённые вакансии для генерации Excel/CSV отчёта."""
+        """Возвращает все сохранённые вакансии с положительной оценкой для Excel/CSV отчёта."""
         with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT source, title, company, salary, location, score,
                        summary, pros, cons, cover_letter, url, published_at, created_at
                 FROM vacancies
+                WHERE score > 0
                 ORDER BY created_at DESC, score DESC
                 LIMIT ?
                 """,
@@ -148,4 +180,5 @@ class VacancyDB:
         with self._connect() as conn:
             total = conn.execute("SELECT COUNT(*) FROM vacancies").fetchone()[0]
             sent = conn.execute("SELECT COUNT(*) FROM vacancies WHERE sent_to_telegram = 1").fetchone()[0]
-            return {"total": int(total), "sent_to_telegram": int(sent)}
+            queued = conn.execute("SELECT COUNT(*) FROM vacancies WHERE score >= 55 AND sent_to_telegram = 0").fetchone()[0]
+            return {"total": int(total), "sent_to_telegram": int(sent), "queued": int(queued)}

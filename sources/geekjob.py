@@ -1,71 +1,97 @@
-"""Сборщик вакансий с Geekjob.ru (публичный JSON API)."""
+"""Сборщик вакансий с Geekjob.ru (публичный JSON API).
+
+Забирает сразу 3 страницы общей свежей ленты (до 300 последних IT/Digital-вакансий за ~0.8 сек)
+и фильтрует их локально по нашему регистронезависимому словарю корней и границ слов.
+Это гарантирует, что мы не пропустим ни русские, ни английские заголовки (например,
+'AI-first Developer', 'Vibe Coder', 'Prompt Engineer', 'WordPress / Tilda').
+Полный текст описания затем подгружается модулем sources/enricher.py.
+"""
 
 from __future__ import annotations
 
 import logging
-from urllib.parse import quote_plus
 
 import requests
 
-from sources.base import Vacancy, interleave_groups
+from sources.base import Vacancy, compile_keyword_patterns, matches_keywords
 
 logger = logging.getLogger(__name__)
 
-API_URL = "https://geekjob.ru/json/find/vacancy?page=1&qs={query}"
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; JobRadar/1.0)"}
+FEED_URL = "https://geekjob.ru/json/find/vacancy"
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
 
-def fetch_geekjob(queries: list[str], max_items: int = 15, remote_only: bool = False) -> list[Vacancy]:
-    groups: list[list[Vacancy]] = []
+def fetch_geekjob(
+    keywords: list[str],
+    max_items: int = 60,
+    remote_only: bool = False,
+    pages: int = 3,
+) -> list[Vacancy]:
+    compiled = compile_keyword_patterns(keywords)
+    results: list[Vacancy] = []
     seen_ids: set[str] = set()
-    per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
 
-    for query in queries:
-        query_items: list[Vacancy] = []
-        url = API_URL.format(query=quote_plus(query))
+    for page in range(1, pages + 1):
+        params: dict[str, str | int] = {"page": page}
         if remote_only:
-            url += "&rf=1"
+            params["rf"] = 1
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=12)
+            resp = requests.get(FEED_URL, params=params, headers=HEADERS, timeout=12)
             resp.raise_for_status()
             payload = resp.json()
+            data = payload.get("data") or []
         except Exception as exc:
-            logger.warning("Geekjob: ошибка по запросу '%s': %s", query, exc)
-            continue
+            logger.warning("Geekjob: ошибка загрузки страницы %d: %s", page, exc)
+            break
 
-        for item in payload.get("data", []):
-            if len(query_items) >= per_query:
+        if not data:
+            break
+
+        for item in data:
+            if len(results) >= max_items:
                 break
             ext_id = str(item.get("id") or "").strip()
             if not ext_id or ext_id in seen_ids:
                 continue
-            seen_ids.add(ext_id)
 
             title = str(item.get("position") or "Без названия").strip()
+            tags_str = " ".join(str(x) for x in (item.get("tags") or []) if x)
+            searchable = f"{title} {tags_str}"
+            if not matches_keywords(searchable, compiled):
+                continue
+
+            seen_ids.add(ext_id)
             company_obj = item.get("company") or {}
             company = str(company_obj.get("name") or "Не указана").strip()
             salary = str(item.get("salary") or "").strip() or "Не указана"
             city = str(item.get("city") or "").strip()
-            is_remote = bool(item.get("remote"))
-            location = "Удалённо" if is_remote else (city or "Не указан")
+            fmt_obj = item.get("jobFormat") or {}
+            is_remote = bool(item.get("remote") or fmt_obj.get("remote"))
+            is_inhouse = bool(fmt_obj.get("inhouse"))
+
             if is_remote and city:
-                location = f"Удалённо ({city})"
+                location = f"{city} (Удалённо)"
+            elif is_remote:
+                location = "Удалённо"
+            elif city and is_inhouse:
+                location = f"{city} (Офис)"
+            else:
+                location = city or "Не указан"
 
             pub_obj = item.get("log") or {}
             published_at = str(pub_obj.get("modify") or "").strip()
             vacancy_url = f"https://geekjob.ru/vacancy/{ext_id}"
 
-            # Собираем краткое описание из доступных полей карточки
             desc_parts = [
                 f"Позиция: {title}",
                 f"Компания: {company}",
                 f"Формат/город: {location}",
                 f"Зарплата: {salary}",
             ]
-            if item.get("level"):
-                desc_parts.append(f"Уровень: {item['level']}")
+            if tags_str:
+                desc_parts.append(f"Теги: {tags_str}")
 
-            query_items.append(
+            results.append(
                 Vacancy(
                     source="geekjob",
                     external_id=ext_id,
@@ -78,9 +104,8 @@ def fetch_geekjob(queries: list[str], max_items: int = 15, remote_only: bool = F
                     description=" | ".join(desc_parts),
                 )
             )
-        if query_items:
-            groups.append(query_items)
+        if len(results) >= max_items:
+            break
 
-    results = interleave_groups(groups)
-    logger.info("Geekjob: собрано %d вакансий", len(results))
+    logger.info("Geekjob: собрано %d подходящих вакансий (проверено до %d стр.)", len(results), pages)
     return results

@@ -1,10 +1,11 @@
 """Сборщик вакансий с hh.ru и Зарплата.ру.
 
-Поддерживает 2 режима:
-1. Официальный REST API (https://api.hh.ru/vacancies с параметром host=hh.ru / host=zarplata.ru),
-   если в .env задан HH_ACCESS_TOKEN.
-2. Автоматический SSR-режим (извлечение встроенного JSON <template id="HH-Lux-InitialState">
-   со страниц поиска hh.ru и zarplata.ru) — работает без токена и модерации приложения.
+Поддерживает:
+1. Двухрежимный поиск запросов:
+   - queries (названия ролей) -> поиск строго в заголовке (search_field='name'), без мусора;
+   - fulltext_queries (редкие AI-инструменты: Cursor, Lovable, Claude Code, вайбкодинг и др.) ->
+     поиск по всему тексту описания, чтобы находить вакансии, где AI-стек указан внутри текста.
+2. Официальный REST API (при наличии HH_ACCESS_TOKEN) и автоматический SSR-режим без токена.
 """
 
 from __future__ import annotations
@@ -44,41 +45,49 @@ def _format_salary(sal: dict | None) -> str:
     return "Не указана"
 
 
+def _build_query_plan(queries: list[str], fulltext_queries: list[str] | None) -> list[tuple[str, bool]]:
+    """Возвращает список (текст_запроса, искать_только_в_заголовке)."""
+    plan: list[tuple[str, bool]] = [(q, True) for q in queries if q]
+    for fq in (fulltext_queries or []):
+        if fq:
+            plan.append((fq, False))
+    return plan
+
+
 def _fetch_via_api(
     source_name: str,
     host: str,
-    queries: list[str],
+    query_plan: list[tuple[str, bool]],
     access_token: str,
     max_items: int,
     remote_only: bool,
 ) -> list[Vacancy] | None:
-    """Официальный единый API api.hh.ru с параметром host (hh.ru / zarplata.ru)."""
     headers = {
         "User-Agent": "VacancyRadarPortfolio/1.0 (https://github.com/nemnogoyounosti)",
         "Authorization": f"Bearer {access_token}",
     }
     groups: list[list[Vacancy]] = []
     seen_ids: set[str] = set()
+    per_query = max(3, (max_items + len(query_plan) - 1) // max(len(query_plan), 1))
 
-    per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
-
-    for query in queries:
+    for query, title_only in query_plan:
         query_items: list[Vacancy] = []
-        params = {
+        params: dict[str, str | int] = {
             "host": host,
             "text": query,
-            "search_field": "name",
             "per_page": min(per_query * 2, 20),
             "order_by": "publication_time",
             "period": 3,
         }
+        if title_only:
+            params["search_field"] = "name"
         if remote_only:
             params["schedule"] = "remote"
 
         try:
             resp = requests.get("https://api.hh.ru/vacancies", params=params, headers=headers, timeout=12)
             if resp.status_code == 403:
-                return None  # Переключимся на SSR-режим
+                return None
             resp.raise_for_status()
             items = resp.json().get("items", [])
         except Exception as exc:
@@ -97,7 +106,9 @@ def _fetch_via_api(
             desc = f"Требования: {snippet.get('requirement') or ''} Обязанности: {snippet.get('responsibility') or ''}".strip()
             area = (item.get("area") or {}).get("name") or "Не указан"
             schedule = (item.get("schedule") or {}).get("name") or ""
-            location = f"{area} ({schedule})" if schedule else area
+            work_fmt = ", ".join((wf.get("name") or "") for wf in (item.get("work_format") or []) if wf.get("name"))
+            fmt_label = work_fmt or schedule
+            location = f"{area} ({fmt_label})" if fmt_label else area
 
             query_items.append(
                 Vacancy(
@@ -117,28 +128,39 @@ def _fetch_via_api(
     return interleave_groups(groups)
 
 
+def _extract_ssr_work_format(item: dict) -> str:
+    """Достаёт пометку удалёнки/гибрида из SSR-карточки hh.ru / zarplata.ru."""
+    raw_dump = json.dumps(item.get("workFormats") or item.get("vacancyProperties") or {}, ensure_ascii=False).lower()
+    if "remote" in raw_dump or "удал" in raw_dump:
+        return "Удалённо"
+    if "hybrid" in raw_dump or "гибрид" in raw_dump:
+        return "Гибрид"
+    if bool(item.get("@remoteWork") or item.get("remoteWork")):
+        return "Удалённо"
+    return ""
+
+
 def _fetch_via_ssr(
     source_name: str,
     web_base: str,
-    queries: list[str],
+    query_plan: list[tuple[str, bool]],
     max_items: int,
     remote_only: bool,
 ) -> list[Vacancy]:
-    """Извлекает вакансии из встроенного SSR-JSON <template id='HH-Lux-InitialState'>."""
     groups: list[list[Vacancy]] = []
     seen_ids: set[str] = set()
+    per_query = max(3, (max_items + len(query_plan) - 1) // max(len(query_plan), 1))
 
-    per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
-
-    for query in queries:
+    for query, title_only in query_plan:
         query_items: list[Vacancy] = []
-        params = {
+        params: dict[str, str | int] = {
             "text": query,
-            "search_field": "name",
             "items_on_page": min(per_query * 2, 20),
             "order_by": "publication_time",
             "search_period": 3,
         }
+        if title_only:
+            params["search_field"] = "name"
         if remote_only:
             params["schedule"] = "remote"
 
@@ -168,17 +190,15 @@ def _fetch_via_ssr(
             company = str((item.get("company") or {}).get("name") or "Не указана").strip()
             url = str((item.get("links") or {}).get("desktop") or f"{web_base}/vacancy/{ext_id}")
             area = str((item.get("area") or {}).get("name") or "Не указан").strip()
+            fmt = _extract_ssr_work_format(item)
+            location = f"{area} ({fmt})" if fmt else area
 
-            props = item.get("vacancyProperties") or {}
-            # Формируем описание из сниппета и свойств вакансии
             snippet = item.get("snippet") or {}
             req_txt = str(snippet.get("req") or "").strip()
             resp_txt = str(snippet.get("resp") or "").strip()
             desc_parts = [p for p in [f"Требования: {req_txt}" if req_txt else "", f"Обязанности: {resp_txt}" if resp_txt else ""] if p]
             if not desc_parts:
-                desc_parts = [f"Вакансия: {title}", f"Компания: {company}", f"Город: {area}"]
-            if props.get("properties"):
-                desc_parts.append("Формат: " + ", ".join(str(x) for x in props["properties"]))
+                desc_parts = [f"Вакансия: {title}", f"Компания: {company}", f"Локация: {location}"]
 
             pub_time = (item.get("publicationTime") or {}).get("$") or ""
 
@@ -190,14 +210,14 @@ def _fetch_via_ssr(
                     company=company,
                     url=url,
                     salary=_format_salary(item.get("compensation")),
-                    location=area,
+                    location=location,
                     published_at=str(pub_time),
                     description=" | ".join(desc_parts)[:2500],
                 )
             )
         if query_items:
             groups.append(query_items)
-        time.sleep(0.25)
+        time.sleep(0.2)
 
     return interleave_groups(groups)
 
@@ -207,25 +227,41 @@ def _fetch_hh_family(
     host: str,
     web_base: str,
     queries: list[str],
+    fulltext_queries: list[str] | None = None,
     access_token: str = "",
-    max_items: int = 15,
+    max_items: int = 90,
     remote_only: bool = False,
 ) -> list[Vacancy]:
+    plan = _build_query_plan(queries, fulltext_queries)
     if access_token:
-        api_res = _fetch_via_api(source_name, host, queries, access_token, max_items, remote_only)
+        api_res = _fetch_via_api(source_name, host, plan, access_token, max_items, remote_only)
         if api_res is not None:
             logger.info("%s (API): собрано %d вакансий", source_name, len(api_res))
             return api_res
         logger.info("%s: API вернул 403, переключаемся на SSR-режим.", source_name)
 
-    ssr_res = _fetch_via_ssr(source_name, web_base, queries, max_items, remote_only)
+    ssr_res = _fetch_via_ssr(source_name, web_base, plan, max_items, remote_only)
     logger.info("%s (SSR): собрано %d вакансий", source_name, len(ssr_res))
     return ssr_res
 
 
-def fetch_hh(queries: list[str], access_token: str = "", max_items: int = 15, remote_only: bool = False) -> list[Vacancy]:
-    return _fetch_hh_family("hh", "hh.ru", "https://hh.ru", queries, access_token, max_items, remote_only)
+def fetch_hh(
+    queries: list[str],
+    access_token: str = "",
+    max_items: int = 90,
+    remote_only: bool = False,
+    fulltext_queries: list[str] | None = None,
+) -> list[Vacancy]:
+    return _fetch_hh_family("hh", "hh.ru", "https://hh.ru", queries, fulltext_queries, access_token, max_items, remote_only)
 
 
-def fetch_zarplata(queries: list[str], access_token: str = "", max_items: int = 15, remote_only: bool = False) -> list[Vacancy]:
-    return _fetch_hh_family("zarplata", "zarplata.ru", "https://www.zarplata.ru", queries, access_token, max_items, remote_only)
+def fetch_zarplata(
+    queries: list[str],
+    access_token: str = "",
+    max_items: int = 90,
+    remote_only: bool = False,
+    fulltext_queries: list[str] | None = None,
+) -> list[Vacancy]:
+    return _fetch_hh_family(
+        "zarplata", "zarplata.ru", "https://www.zarplata.ru", queries, fulltext_queries, access_token, max_items, remote_only
+    )

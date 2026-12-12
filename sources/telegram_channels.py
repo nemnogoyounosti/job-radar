@@ -1,7 +1,7 @@
 """Сборщик вакансий из открытых Telegram-каналов (через публичную веб-версию t.me/s/).
 
-Опрашивает все каналы параллельно (ThreadPoolExecutor), чтобы даже 25–35 каналов
-проверялись за несколько секунд, и берёт свежие подходящие посты с каждого канала.
+Опрашивает все каналы параллельно (ThreadPoolExecutor), отсекает рекламный спам
+и чужие резюме соискателей (#резюме / 'меня зовут, ищу работу') до отправки в AI.
 """
 
 from __future__ import annotations
@@ -19,36 +19,52 @@ logger = logging.getLogger(__name__)
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-# Маркеры того, что пост — именно вакансия или заказ, а не статья/реклама
+# Маркеры того, что пост — именно вакансия или заказ, а не статья или реклама криптокарты
 JOB_MARKERS = (
     "ваканс",
     "#вакансия",
     "#job",
     "#работа",
     "ищем",
-    "ищу ",
     "требуется",
+    "требуются",
     "нужен ",
     "нужна ",
+    "в поиске ",
     "вилка",
     "зарплат",
-    "резюме",
     "отклик",
     "оклад",
-    "удалён",
     "удален",
-    "компания",
-    "проект",
-    "₽",
-    "руб",
-    "$",
+    "формат работы",
+    "занятость",
+    "обязанности",
+    "требования",
+    "условия:",
+)
+
+# Анти-маркеры чужих резюме соискателей (чтобы не тратить лимит AI на анкеты кандидатов)
+CANDIDATE_RESUME_MARKERS = (
+    "#резюме",
+    "#ищуработу",
+    "#ищу_работу",
+    "#cv",
+    "ищу работу",
+    "ищу проект",
+    "меня зовут ",
+    "мое портфолио",
+    "мое резюме",
+    "открыт к предложениям",
+    "открыта к предложениям",
+    "рассмотрю предложения",
+    "готов к работе",
 )
 
 
 def _extract_title(text: str) -> str:
     """Берёт первую содержательную строку поста как заголовок вакансии."""
     for line in text.splitlines():
-        clean = re.sub(r"\s+", " ", line).strip(" •-—#*🔥⚡🚀💼📌")
+        clean = re.sub(r"\s+", " ", line).strip(" •-—#*🔥⚡🚀💼📌🟢")
         if len(clean) >= 6:
             return clean[:120]
     return text[:100].strip() or "Вакансия из Telegram"
@@ -84,10 +100,13 @@ def _fetch_single_channel(
             continue
 
         raw_text = text_el.get_text(separator="\n", strip=True)
-        if len(raw_text) < 40:
+        if len(raw_text) < 50:
             continue
 
         low = normalize_text(raw_text)
+        # Отсекаем чужие анкеты/резюме соискателей
+        if any(rm in low for rm in CANDIDATE_RESUME_MARKERS):
+            continue
         if not any(marker in low for marker in JOB_MARKERS):
             continue
         if not matches_keywords(raw_text, compiled_keywords):
@@ -107,7 +126,7 @@ def _fetch_single_channel(
                 salary="См. пост",
                 location="Удалённо / см. пост",
                 published_at=published_at,
-                description=raw_text[:2500],
+                description=raw_text[:2800],
             )
         )
     return found
@@ -116,7 +135,7 @@ def _fetch_single_channel(
 def fetch_telegram_channels(
     channels: list[str],
     queries: list[str],
-    max_items: int = 120,
+    max_items: int = 140,
     max_per_channel: int = 6,
 ) -> list[Vacancy]:
     """Параллельно парсит последние посты всех открытых Telegram-каналов."""
