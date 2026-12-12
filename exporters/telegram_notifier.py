@@ -1,4 +1,5 @@
-"""Отправка сводки и карточек лучших вакансий в Telegram с очередью без потерь и рубриками."""
+"""Отправка сводки и карточек лучших вакансий в Telegram с очередью без потерь,
+безопасной HTML-обрезкой, retry на 429 и универсальным извлечением контактов."""
 
 from __future__ import annotations
 
@@ -12,9 +13,17 @@ import requests
 
 logger = logging.getLogger(__name__)
 
+TG_RESERVED_PATHS = {
+    "s", "share", "iv", "joinchat", "addstickers", "addlist", "proxy", "socks", "login", "contact",
+}
 
-def _esc(text: str) -> str:
-    return html.escape(str(text or ""), quote=False)
+
+def _esc(text: str, max_len: int | None = None) -> str:
+    """Безопасно обрезает сырой текст ДО HTML-экранирования, чтобы никогда не порвать HTML-сущности и теги."""
+    raw = str(text or "").strip()
+    if max_len is not None and len(raw) > max_len:
+        raw = raw[: max_len - 1].rstrip() + "…"
+    return html.escape(raw, quote=True)
 
 
 def _detect_category(title: str, summary: str) -> str:
@@ -35,21 +44,56 @@ def _detect_category(title: str, summary: str) -> str:
     return "🌐 Сайты / Вёрстка / Frontend"
 
 
-def _extract_tg_contacts(description: str, source: str) -> list[str]:
-    """Вытаскивает @контакты рекрутеров из текста Telegram-поста (исключая сам канал)."""
-    if not str(source).startswith("tg:"):
+def extract_contacts(description: str, source: str) -> list[str]:
+    """Универсально вытаскивает @контакты, ссылки t.me/username и email рекрутеров с ЛЮБЫХ площадок."""
+    text = str(description or "")
+    if not text:
         return []
-    own_channel = str(source).replace("tg:", "").lstrip("@").lower()
-    found = re.findall(r"@([A-Za-z][A-Za-z0-9_]{3,31})", str(description or ""))
+
+    own_channel = str(source).replace("tg:", "").lstrip("@").lower() if str(source).startswith("tg:") else ""
     contacts: list[str] = []
-    for handle in found:
+    seen_low: set[str] = set()
+
+    # 1. Ищем email-адреса ПЕРВЫМИ и временно вырезаем их из текста,
+    #    чтобы домен почты (например, hr@company.ru -> @company) не принимался за Telegram-ник!
+    emails = re.findall(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,10})\b", text)
+    text_without_emails = re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,10}\b", " ", text)
+
+    # 2. Прямые @username в тексте (без доменов почты)
+    for handle in re.findall(r"(?<![A-Za-z0-9._%+-])@([A-Za-z][A-Za-z0-9_]{3,31})\b", text_without_emails):
         low = handle.lower()
-        if low == own_channel or low.endswith("bot"):
+        if low == own_channel or low.endswith("bot") or low in TG_RESERVED_PATHS:
             continue
-        tag = f"@{handle}"
-        if tag not in contacts:
-            contacts.append(tag)
-    return contacts[:3]
+        if low not in seen_low:
+            seen_low.add(low)
+            contacts.append(f"@{handle}")
+
+    # 3. Скрытые ссылки вида https://t.me/username (не посты канала вида t.me/channel/1234)
+    for handle in re.findall(r"(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,31})(?![/\dA-Za-z_])", text_without_emails):
+        low = handle.lower()
+        if low == own_channel or low.endswith("bot") or low in TG_RESERVED_PATHS:
+            continue
+        if low not in seen_low:
+            seen_low.add(low)
+            contacts.append(f"@{handle}")
+
+    # 4. Добавляем найденные email-адреса
+    for mail in emails:
+        low_mail = mail.lower()
+        if low_mail.endswith((".png", ".jpg", ".svg", ".webp")) or "noreply" in low_mail or "example." in low_mail:
+            continue
+        if low_mail not in seen_low:
+            seen_low.add(low_mail)
+            contacts.append(mail)
+
+    # 5. Внешние формы отклика (Google Forms / Yandex Forms), извлечённые из ссылок поста
+    for form_url in re.findall(r"(https?://(?:forms\.gle|docs\.google\.com/forms|forms\.yandex\.[a-z]+)/[^\s|<>\"]+)", text):
+        low_f = form_url.lower()
+        if low_f not in seen_low:
+            seen_low.add(low_f)
+            contacts.append(form_url)
+
+    return contacts[:4]
 
 
 def _score_badge(score: int) -> str:
@@ -73,13 +117,25 @@ class TelegramNotifier:
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
         payload = {
             "chat_id": self.chat_id,
-            "text": text[:4090],
+            "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
-        try:
-            resp = requests.post(url, json=payload, timeout=15)
-            if not resp.ok:
+        for attempt in range(1, 4):
+            try:
+                resp = requests.post(url, json=payload, timeout=15)
+                if resp.ok:
+                    return True
+
+                # Если Telegram просит подождать (HTTP 429 Too Many Requests)
+                if resp.status_code == 429 and attempt < 3:
+                    try:
+                        retry_after = int((resp.json().get("parameters") or {}).get("retry_after", 5))
+                    except Exception:
+                        retry_after = 5
+                    time.sleep(min(max(retry_after, 1), 30))
+                    continue
+
                 try:
                     desc = resp.json().get("description", resp.text[:200])
                 except Exception:
@@ -91,10 +147,13 @@ class TelegramNotifier:
                     desc,
                 )
                 return False
-            return True
-        except Exception as exc:
-            logger.error("Сетевая ошибка отправки в Telegram: %s", type(exc).__name__)
-            return False
+            except Exception as exc:
+                if attempt < 3:
+                    time.sleep(2 * attempt)
+                    continue
+                logger.error("Сетевая ошибка отправки в Telegram: %s", type(exc).__name__)
+                return False
+        return False
 
     def send_digest(
         self,
@@ -131,29 +190,30 @@ class TelegramNotifier:
         for idx, vac in enumerate(to_send, start=1):
             badge = _score_badge(int(vac.get("score", 0)))
             cat = _detect_category(str(vac.get("title", "")), str(vac.get("summary", "")))
+            # Безопасно ограничиваем длину каждого поля ДО вставки в HTML-теги (суммарно всегда < 3000 знаков)
             card = (
                 f"{cat}\n"
-                f"<b>{idx}. {_esc(vac['title'])}</b>\n"
-                f"🏢 {_esc(vac['company'])} | 🔎 {_esc(vac['source'])}\n"
-                f"💰 {_esc(vac['salary'])} | 📍 {_esc(vac['location'])}\n"
+                f"<b>{idx}. {_esc(vac.get('title', ''), 160)}</b>\n"
+                f"🏢 {_esc(vac.get('company', ''), 100)} | 🔎 {_esc(vac.get('source', ''), 50)}\n"
+                f"💰 {_esc(vac.get('salary', ''), 80)} | 📍 {_esc(vac.get('location', ''), 100)}\n"
                 f"🎯 Совпадение: <b>{badge}</b>\n\n"
-                f"📝 <b>Суть:</b> {_esc(vac.get('summary', ''))}\n"
-                f"✅ <b>Плюсы:</b> {_esc(vac.get('pros', '—'))}\n"
-                f"⚠️ <b>Нюансы:</b> {_esc(vac.get('cons', '—'))}\n\n"
+                f"📝 <b>Суть:</b> {_esc(vac.get('summary', ''), 380)}\n"
+                f"✅ <b>Плюсы:</b> {_esc(vac.get('pros', '—'), 240)}\n"
+                f"⚠️ <b>Нюансы:</b> {_esc(vac.get('cons', '—'), 240)}\n\n"
             )
             cover = str(vac.get("cover_letter") or "").strip()
             if cover:
-                card += f"✉️ <b>Черновик отклика (нажми чтобы скопировать):</b>\n<code>{_esc(cover)}</code>\n\n"
+                card += f"✉️ <b>Черновик отклика (нажми чтобы скопировать):</b>\n<code>{_esc(cover, 1100)}</code>\n\n"
 
-            contacts = _extract_tg_contacts(str(vac.get("description") or ""), str(vac.get("source") or ""))
+            contacts = extract_contacts(str(vac.get("description") or ""), str(vac.get("source") or ""))
             if contacts:
-                card += f"👤 <b>Написать рекрутеру:</b> {' '.join(_esc(c) for c in contacts)}\n"
+                card += f"👤 <b>Контакты / форма:</b> {' | '.join(_esc(c, 120) for c in contacts)}\n"
 
-            card += f"🔗 <a href=\"{_esc(vac['url'])}\">Открыть вакансию</a>"
+            card += f"🔗 <a href=\"{_esc(vac.get('url', ''), 400)}\">Открыть вакансию</a>"
 
             if self._send_message(card):
                 sent_items.append(vac)
-            time.sleep(0.5)
+            time.sleep(0.45)
 
         logger.info("Telegram: отправлено карточек: %d (в очереди на досыл: %d)", len(sent_items), queued_for_next)
         return sent_items

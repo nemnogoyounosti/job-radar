@@ -208,10 +208,15 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
         profile=settings.profile,
     )
 
+    score_results = scorer.evaluate_vacancies(to_analyze, min_score=settings.min_score)
+
     processed: list[dict[str, Any]] = []
-    for idx, vac in enumerate(to_analyze, start=1):
-        logger.info("[%d/%d] AI-оценка: %s (%s)", idx, len(to_analyze), vac.title[:60], vac.source)
-        res = scorer.score_vacancy(vac)
+    ai_errors_count = 0
+    for vac, res in zip(to_analyze, score_results):
+        if res.ai_error:
+            # Не записываем упавшую при сбое сети/лимита вакансию в БД — она автоматически перепроверится в следующем запуске
+            ai_errors_count += 1
+            continue
         record = {
             **vac.to_dict(),
             "score": res.score,
@@ -224,9 +229,12 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
         if not dry_run:
             db.save_vacancy(record)
         processed.append(record)
-        # Пауза для бесплатного лимита Gemini (15 запросов/мин)
-        if not no_ai and settings.gemini_api_key and idx < len(to_analyze):
-            time.sleep(4.2)
+
+    if ai_errors_count:
+        logger.warning(
+            "Пропущено из-за временного сбоя AI: %d шт. (не записаны в БД, перепроверятся автоматически на следующем запуске)",
+            ai_errors_count,
+        )
 
     processed.sort(key=lambda x: int(x.get("score", 0)), reverse=True)
     matched_this_run = [item for item in processed if int(item.get("score", 0)) >= settings.min_score]
@@ -237,11 +245,12 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
         len(matched_this_run),
     )
 
-    # 4. Локальный Excel и CSV-отчёт
+    # 4. Локальный Excel и CSV-отчёт (в dry_run не затираем боевые отчёты)
     all_rows = processed if dry_run else db.get_all_vacancies(limit=500)
     if all_rows:
-        export_csv(all_rows, settings.output_dir / "vacancies.csv")
-        export_excel(all_rows, settings.output_dir / "vacancies.xlsx")
+        prefix = "dry_run_" if dry_run else ""
+        export_csv(all_rows, settings.output_dir / f"{prefix}vacancies.csv")
+        export_excel(all_rows, settings.output_dir / f"{prefix}vacancies.xlsx")
 
     # 5. Доставка без потерь: берём ВСЕ неотправленные подходящие вакансии из очереди БД
     if dry_run:

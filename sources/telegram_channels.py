@@ -1,7 +1,8 @@
 """Сборщик вакансий из открытых Telegram-каналов (через публичную веб-версию t.me/s/).
 
-Опрашивает все каналы параллельно (ThreadPoolExecutor), отсекает рекламный спам
-и чужие резюме соискателей (#резюме / 'меня зовут, ищу работу') до отправки в AI.
+Опрашивает все каналы параллельно (ThreadPoolExecutor), сохраняет скрытые ссылки
+из <a href="..."> внутри постов (формы отклика, ссылки на рекрутеров), а также
+отсекает рекламный спам и чужие резюме соискателей до отправки в AI.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from sources.base import Vacancy, compile_keyword_patterns, matches_keywords, normalize_text
 
@@ -70,6 +71,26 @@ def _extract_title(text: str) -> str:
     return text[:100].strip() or "Вакансия из Telegram"
 
 
+def _extract_text_with_links(text_el: Tag) -> str:
+    """Извлекает текст поста и сохраняет встроенные гиперссылки (<a href=...>), скрытые под текстом."""
+    raw_text = text_el.get_text(separator="\n", strip=True)
+    extra_links: list[str] = []
+    seen_links: set[str] = set()
+
+    for a_tag in text_el.find_all("a", href=True):
+        href = str(a_tag.get("href") or "").strip()
+        if not href or href.startswith(("?", "#")):
+            continue
+        if "t.me/s/" in href or href in raw_text or href in seen_links:
+            continue
+        seen_links.add(href)
+        extra_links.append(href)
+
+    if extra_links:
+        raw_text += "\nСсылки из поста: " + " | ".join(extra_links[:6])
+    return raw_text
+
+
 def _fetch_single_channel(
     channel: str,
     compiled_keywords: tuple[list[re.Pattern[str]], list[str]],
@@ -99,12 +120,11 @@ def _fetch_single_channel(
         if not post_id:
             continue
 
-        raw_text = text_el.get_text(separator="\n", strip=True)
+        raw_text = _extract_text_with_links(text_el)
         if len(raw_text) < 50:
             continue
 
         low = normalize_text(raw_text)
-        # Отсекаем чужие анкеты/резюме соискателей
         if any(rm in low for rm in CANDIDATE_RESUME_MARKERS):
             continue
         if not any(marker in low for marker in JOB_MARKERS):
@@ -126,7 +146,7 @@ def _fetch_single_channel(
                 salary="См. пост",
                 location="Удалённо / см. пост",
                 published_at=published_at,
-                description=raw_text[:2800],
+                description=raw_text[:2900],
             )
         )
     return found

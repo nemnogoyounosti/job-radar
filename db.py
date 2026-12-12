@@ -64,6 +64,8 @@ class VacancyDB:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_vacancies_score ON vacancies(score DESC)"
             )
+            # Автомиграция: очищаем старые записи, упавшие из-за временного сбоя AI, чтобы они могли переоцениться
+            conn.execute("DELETE FROM vacancies WHERE summary LIKE 'Ошибка AI-анализа:%'")
 
     def is_seen(self, source: str, external_id: str, title: str, company: str) -> bool:
         """Проверяет, видели ли мы уже эту вакансию (по ID в источнике или по реальному отпечатку)."""

@@ -13,10 +13,18 @@ on:
         required: false
         default: ""
       dry_run:
-        description: "Тестовый запуск без отправки в Telegram и Google Sheets"
+        description: "Тестовый запуск без записи в БД, Telegram и Google Sheets"
         type: boolean
         required: false
         default: false
+
+# Защита от наложения двух запусков и гонок при записи SQLite
+concurrency:
+  group: job-radar-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
   run-radar:
@@ -32,7 +40,22 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Восстановление кэша БД (дедупликация между запусками)
+      - name: Восстановление персистентной БД из служебной ветки radar-state
+        id: restore_db
+        continue-on-error: true
+        run: |
+          if git ls-remote --exit-code --heads origin radar-state >/dev/null 2>&1; then
+            git fetch origin radar-state --depth=1
+            git show origin/radar-state:vacancies.db > vacancies.db
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+            echo "БД успешно восстановлена из ветки radar-state."
+          else
+            echo "restored=false" >> "$GITHUB_OUTPUT"
+            echo "Ветка radar-state ещё не создана — пробуем мигрировать существующий кэш."
+          fi
+
+      - name: Резервное восстановление из кэша (плавная миграция при первом запуске)
+        if: steps.restore_db.outputs.restored != 'true'
         uses: actions/cache@v4
         with:
           path: vacancies.db
@@ -62,6 +85,22 @@ jobs:
             ARGS="$ARGS --limit ${{ inputs.limit }}"
           fi
           python main.py $ARGS
+
+      - name: Вечное сохранение БД в служебную ветку radar-state (не сгорает через 7 дней)
+        if: ${{ inputs.dry_run != true && hashFiles('vacancies.db') != '' }}
+        continue-on-error: true
+        run: |
+          TMP_DIR=$(mktemp -d)
+          cp vacancies.db "$TMP_DIR/vacancies.db"
+          git config user.name "job-radar-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout --orphan radar-state-tmp
+          git rm -rf --quiet .
+          cp "$TMP_DIR/vacancies.db" vacancies.db
+          git add vacancies.db
+          git commit -m "chore(state): update vacancies.db [run #${{ github.run_number }}]"
+          git push origin HEAD:refs/heads/radar-state --force
+          rm -rf "$TMP_DIR"
 
       - name: Сохранить Excel/CSV и логи как артефакт запуска
         if: always()
