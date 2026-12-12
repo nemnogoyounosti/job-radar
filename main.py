@@ -184,7 +184,13 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
 
     to_analyze: list[Vacancy] = []
     skipped_geo = 0
+    skipped_archived = 0
     for vac in enriched_pool:
+        if vac.raw_meta.get("is_archived"):
+            skipped_archived += 1
+            if not dry_run:
+                _save_prefiltered_skip(db, vac, "Отсеяно до AI: вакансия в архиве / закрыта", now_str)
+            continue
         if is_wrong_city_office(vac.location, vac.title, vac.description):
             skipped_geo += 1
             if not dry_run:
@@ -199,8 +205,12 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
         if len(to_analyze) >= max_to_analyze:
             break
 
-    if skipped_geo:
-        logger.info("Отсеяно после чтения полного текста (чужой город без удалёнки): %d", skipped_geo)
+    if skipped_geo or skipped_archived:
+        logger.info(
+            "Отсеяно после чтения полного текста: чужой офис=%d, архивные=%d",
+            skipped_geo,
+            skipped_archived,
+        )
 
     scorer = AIScorer(
         api_key="" if no_ai else settings.gemini_api_key,

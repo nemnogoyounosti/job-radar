@@ -142,14 +142,8 @@ def is_salary_too_low(salary_text: str, min_rub: int = 60000) -> bool:
     if not nums:
         return False
 
-    # Если это диапазон "40000–70000" или "до 50000" — смотрим на верхнюю границу
-    if "–" in cleaned or "-" in cleaned or "до " in cleaned:
-        return max(nums) < min_rub
-
-    # Если указано только "от 35000" без потолка: отсекаем только совсем низкие (< 45 000)
-    if "от " in cleaned:
-        return max(nums) < int(min_rub * 0.75)
-
+    # Если это диапазон "40000–70000" или "до 50000" — смотрим на верхнюю границу;
+    # если "от 50000" или фикс "50000" — строго не ниже min_rub
     return max(nums) < min_rub
 
 
@@ -215,9 +209,8 @@ def is_wrong_city_office(location: str, title: str, description: str) -> bool:
 
     # Если в поле локации явно стоит другой город, а про удалёнку ни слова ни в локации, ни в полном тексте
     if any(city in loc_norm for city in FOREIGN_OFFICE_CITIES):
-        # Отсекаем только тогда, когда у нас уже есть достаточное описание (>= 250 символов),
-        # чтобы случайно не выкинуть короткий сниппет до подгрузки полного текста
-        if len(description or "") >= 250 or "офис" in full_norm or "на месте работодателя" in full_norm:
+        # Отсекаем, если описание уже загружено (>= 250 символов) или явно указан офис/гибрид
+        if len(description or "") >= 250 or any(w in full_norm for w in ("офис", "гибрид", "на месте работодателя")):
             return True
 
     return False

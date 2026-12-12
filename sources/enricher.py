@@ -28,6 +28,16 @@ HEADERS = {
     "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
 }
 
+ARCHIVED_MARKERS = (
+    "вакансия убрана в архив",
+    "вакансия в архиве",
+    "вакансия закрыта",
+    "вакансия снята с публикации",
+    "вакансия неактивна",
+    "вакансия перемещена в архив",
+    "vacancy is archived",
+)
+
 
 def _clean_text(text: str, max_len: int = 3000) -> str:
     cleaned = re.sub(r"[ \t]+", " ", text or "")
@@ -46,11 +56,19 @@ def _enrich_single(vac: Vacancy) -> Vacancy:
 
     try:
         resp = requests.get(vac.url, headers=HEADERS, timeout=10)
+        if resp.status_code in (404, 410):
+            vac.raw_meta["is_archived"] = True
+            return vac
         if not resp.ok:
             return vac
         soup = BeautifulSoup(resp.text, "html.parser")
     except Exception as exc:
         logger.debug("Enrich (%s) не удался для %s: %s", src, vac.url, exc)
+        return vac
+
+    page_low = soup.get_text(" ", strip=True).lower()
+    if any(marker in page_low for marker in ARCHIVED_MARKERS):
+        vac.raw_meta["is_archived"] = True
         return vac
 
     for tag in soup(["script", "style", "noscript", "svg", "footer", "nav", "header"]):
