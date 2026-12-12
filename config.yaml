@@ -149,7 +149,7 @@ sources:
     superjob: true
     rabota: true
 
-  # 18 проверенных живых открытых Telegram-каналов (все постили свежие вакансии за последние дни)
+  # 23 проверенных живых открытых Telegram-канала (РФ, СНГ, зарубежная удалёнка и Азия на русском)
   telegram_channels:
     - "job_webdev"
     - "forfrontend"
@@ -169,6 +169,11 @@ sources:
     - "vdhl_good"
     - "digital_jobster"
     - "remocate"
+    - "jobs_in_it_remoute"
+    - "relocats"
+    - "remote_jobs_ru"
+    - "bali_jobs"
+    - "finder_jobs"
 
 # Профиль кандидата (на основе реального резюме) для AI-скоринга и генерации сопроводительных писем
 profile: |
