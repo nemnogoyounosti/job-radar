@@ -1,0 +1,18 @@
+# Окружение и секреты
+.venv/
+.env
+google_credentials.json
+
+# Кэш Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Локальные данные, БД и отчёты (в GitHub Actions БД хранится в actions/cache)
+vacancies.db
+STATE.md
+logs/
+output/
+*.log
+.DS_Store
+Thumbs.db

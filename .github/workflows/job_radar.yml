@@ -1,0 +1,74 @@
+name: AI Job Radar Pipeline
+
+on:
+  schedule:
+    # Активные часы (07:00–22:59 МСК / 11:00–02:59 НСК): каждые 20 минут
+    - cron: "*/20 4-19 * * *"
+    # Ночные часы: раз в час (чтобы ловить ранние вакансии 24/7)
+    - cron: "0 20-23,0-3 * * *"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Максимум вакансий на AI-анализ (оставь пустым для значения из config.yaml)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Тестовый запуск без отправки в Telegram и Google Sheets"
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  run-radar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Клонирование репозитория
+        uses: actions/checkout@v4
+
+      - name: Установка Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Восстановление кэша БД (дедупликация между запусками)
+        uses: actions/cache@v4
+        with:
+          path: vacancies.db
+          key: job-radar-db-${{ github.run_id }}
+          restore-keys: |
+            job-radar-db-
+
+      - name: Установка зависимостей
+        run: pip install -r requirements.txt
+
+      - name: Запуск AI-радара вакансий
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          HH_ACCESS_TOKEN: ${{ secrets.HH_ACCESS_TOKEN }}
+          GOOGLE_SHEETS_ID: ${{ secrets.GOOGLE_SHEETS_ID }}
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
+          TZ_OFFSET_HOURS: ${{ secrets.TZ_OFFSET_HOURS || '7' }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          if [ -n "${{ inputs.limit }}" ]; then
+            ARGS="$ARGS --limit ${{ inputs.limit }}"
+          fi
+          python main.py $ARGS
+
+      - name: Сохранить Excel/CSV и логи как артефакт запуска
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-radar-reports-${{ github.run_number }}
+          path: |
+            output/
+            logs/
+          retention-days: 7
