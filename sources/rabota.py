@@ -27,9 +27,9 @@ def fetch_rabota(queries: list[str], max_items: int = 15, remote_only: bool = Fa
     results: list[Vacancy] = []
     seen_ids: set[str] = set()
 
+    per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
+
     for query in queries:
-        if len(results) >= max_items:
-            break
         params = {"query": query, "sort": "relevance"}
         if remote_only:
             params["remote"] = "true"
@@ -43,8 +43,9 @@ def fetch_rabota(queries: list[str], max_items: int = 15, remote_only: bool = Fa
             continue
 
         links = soup.find_all("a", href=re.compile(r"/vacancy/\d+"))
+        added_for_query = 0
         for link in links:
-            if len(results) >= max_items:
+            if added_for_query >= per_query:
                 break
             href = str(link.get("href") or "")
             m = re.search(r"/vacancy/(\d+)", href)
@@ -58,6 +59,7 @@ def fetch_rabota(queries: list[str], max_items: int = 15, remote_only: bool = Fa
             if len(title) < 4:
                 continue
             seen_ids.add(ext_id)
+            added_for_query += 1
 
             card = link.find_parent("article") or link.parent.parent
             card_text = card.get_text(" | ", strip=True) if card else title

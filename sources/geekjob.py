@@ -19,9 +19,9 @@ def fetch_geekjob(queries: list[str], max_items: int = 15, remote_only: bool = F
     results: list[Vacancy] = []
     seen_ids: set[str] = set()
 
+    per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
+
     for query in queries:
-        if len(results) >= max_items:
-            break
         url = API_URL.format(query=quote_plus(query))
         if remote_only:
             url += "&rf=1"
@@ -33,13 +33,15 @@ def fetch_geekjob(queries: list[str], max_items: int = 15, remote_only: bool = F
             logger.warning("Geekjob: ошибка по запросу '%s': %s", query, exc)
             continue
 
+        added_for_query = 0
         for item in payload.get("data", []):
-            if len(results) >= max_items:
+            if added_for_query >= per_query:
                 break
             ext_id = str(item.get("id") or "").strip()
             if not ext_id or ext_id in seen_ids:
                 continue
             seen_ids.add(ext_id)
+            added_for_query += 1
 
             title = str(item.get("position") or "Без названия").strip()
             company_obj = item.get("company") or {}

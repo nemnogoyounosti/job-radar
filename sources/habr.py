@@ -20,9 +20,9 @@ def fetch_habr(queries: list[str], max_items: int = 15, remote_only: bool = Fals
     results: list[Vacancy] = []
     seen_urls: set[str] = set()
 
+    per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
+
     for query in queries:
-        if len(results) >= max_items:
-            break
         url = RSS_URL.format(query=quote_plus(query))
         if remote_only:
             url += "&remote=true"
@@ -34,13 +34,15 @@ def fetch_habr(queries: list[str], max_items: int = 15, remote_only: bool = Fals
             logger.warning("Хабр Карьера: ошибка по запросу '%s': %s", query, exc)
             continue
 
+        added_for_query = 0
         for item in root.findall("./channel/item"):
-            if len(results) >= max_items:
+            if added_for_query >= per_query:
                 break
             link = (item.findtext("link") or "").strip()
             if not link or link in seen_urls:
                 continue
             seen_urls.add(link)
+            added_for_query += 1
 
             title = (item.findtext("title") or "").strip()
             desc = clean_html(item.findtext("description") or "")

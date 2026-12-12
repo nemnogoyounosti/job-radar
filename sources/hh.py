@@ -60,14 +60,14 @@ def _fetch_via_api(
     results: list[Vacancy] = []
     seen_ids: set[str] = set()
 
+    per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
+
     for query in queries:
-        if len(results) >= max_items:
-            break
         params = {
             "host": host,
             "text": query,
             "search_field": "name",
-            "per_page": min(max_items, 20),
+            "per_page": min(per_query * 2, 20),
             "order_by": "publication_time",
             "period": 3,
         }
@@ -84,13 +84,15 @@ def _fetch_via_api(
             logger.warning("%s (API): ошибка по запросу '%s': %s", source_name, query, exc)
             continue
 
+        added_for_query = 0
         for item in items:
-            if len(results) >= max_items:
+            if added_for_query >= per_query:
                 break
             ext_id = str(item.get("id") or "").strip()
             if not ext_id or ext_id in seen_ids:
                 continue
             seen_ids.add(ext_id)
+            added_for_query += 1
 
             snippet = item.get("snippet") or {}
             desc = f"Требования: {snippet.get('requirement') or ''} Обязанности: {snippet.get('responsibility') or ''}".strip()
@@ -125,13 +127,13 @@ def _fetch_via_ssr(
     results: list[Vacancy] = []
     seen_ids: set[str] = set()
 
+    per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
+
     for query in queries:
-        if len(results) >= max_items:
-            break
         params = {
             "text": query,
             "search_field": "name",
-            "items_on_page": min(max_items, 20),
+            "items_on_page": min(per_query * 2, 20),
             "order_by": "publication_time",
             "search_period": 3,
         }
@@ -152,13 +154,15 @@ def _fetch_via_ssr(
             logger.warning("%s (SSR): ошибка по запросу '%s': %s", source_name, query, exc)
             continue
 
+        added_for_query = 0
         for item in vacs:
-            if len(results) >= max_items:
+            if added_for_query >= per_query:
                 break
             ext_id = str(item.get("vacancyId") or item.get("id") or "").strip()
             if not ext_id or ext_id in seen_ids:
                 continue
             seen_ids.add(ext_id)
+            added_for_query += 1
 
             title = str(item.get("name") or "Без названия").strip()
             company = str((item.get("company") or {}).get("name") or "Не указана").strip()

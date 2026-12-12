@@ -27,9 +27,9 @@ def fetch_superjob(queries: list[str], max_items: int = 15, remote_only: bool = 
     results: list[Vacancy] = []
     seen_ids: set[str] = set()
 
+    per_query = max(4, (max_items + len(queries) - 1) // max(len(queries), 1))
+
     for query in queries:
-        if len(results) >= max_items:
-            break
         params = {"keywords": query}
         if remote_only:
             params["remote_work_binary"] = "2"
@@ -43,8 +43,9 @@ def fetch_superjob(queries: list[str], max_items: int = 15, remote_only: bool = 
             continue
 
         links = soup.find_all("a", href=re.compile(r"/vakansii/.*-\d+\.html"))
+        added_for_query = 0
         for link in links:
-            if len(results) >= max_items:
+            if added_for_query >= per_query:
                 break
             href = str(link.get("href") or "")
             m = re.search(r"-(\d+)\.html", href)
@@ -58,6 +59,7 @@ def fetch_superjob(queries: list[str], max_items: int = 15, remote_only: bool = 
             if len(title) < 4:
                 continue
             seen_ids.add(ext_id)
+            added_for_query += 1
 
             # Поднимаемся к карточке вакансии, чтобы вытащить текст описания/зарплаты
             card = link.find_parent("div", class_=re.compile(r"f-test-search-result-item")) or link.parent.parent
