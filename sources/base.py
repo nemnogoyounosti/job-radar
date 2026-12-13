@@ -119,36 +119,55 @@ def has_stop_word(title: str, stop_words: list[str]) -> bool:
     return False
 
 
-def is_salary_too_low(salary_text: str, min_rub: int = 60000) -> bool:
-    """Отсекает вакансии с явно низкой рублёвой вилкой (потолок < min_rub).
+CURRENCY_TO_RUB = (
+    (("usd", "$", "usdt"), 90.0),
+    (("eur", "€"), 98.0),
+    (("kzt", "тенге", "₸"), 0.18),
+    (("byn", "byr", "бел"), 28.0),
+    (("rur", "rub", "₽", "руб"), 1.0),
+)
 
-    Если зарплата не указана или указана в иностранной валюте ($, €, USD, EUR, KZT) — НЕ отсекает.
+
+def is_salary_too_low(salary_text: str, min_rub: int = 60000) -> bool:
+    """Отсекает вакансии с явно низкой зарплатой (< min_rub в рублёвом эквиваленте).
+
+    Если зарплата не указана — НЕ отсекает. Иностранные валюты (USD/EUR/KZT/BYN) пересчитывает в рубли.
     """
     if not salary_text:
         return False
-    norm = normalize_text(salary_text)
+    norm = re.sub(r"\s+", " ", normalize_text(salary_text)).strip()
     if any(x in norm for x in ("не указан", "см.", "договор")):
         return False
-    # Иностранные валюты не трогаем рублёвым порогом
-    if any(cur in norm for cur in ("usd", "eur", "$", "€", "kzt", "byn", "usdt")):
-        return False
-    if not any(cur in norm for cur in ("rur", "rub", "₽", "руб")):
+
+    rate: float | None = None
+    for markers, r_val in CURRENCY_TO_RUB:
+        if any(cur in norm for cur in markers):
+            rate = r_val
+            break
+    if rate is None:
         return False
 
-    # Ищем числа (учитывая пробелы внутри тысяч: "45 000", "60000", "50к")
+    # Склеиваем пробелы внутри тысяч ("45 000", "200 000", "2 000")
     cleaned = re.sub(r"(\d)\s+(\d{3})\b", r"\1\2", norm)
     cleaned = re.sub(r"(\d)\s+(\d{3})\b", r"\1\2", cleaned)
-    nums = [int(n) for n in re.findall(r"\b(\d{4,7})\b", cleaned)]
+    # Для USD/EUR/BYN числа могут быть 3-значными (например "250 USD", "500 USD")
+    pattern = r"\b(\d{3,7})\b" if rate >= 10.0 else r"\b(\d{4,7})\b"
+    nums = [int(n) for n in re.findall(pattern, cleaned)]
     if not nums:
         return False
 
-    # Если это диапазон "40000–70000" или "до 50000" — смотрим на верхнюю границу;
-    # если "от 50000" или фикс "50000" — строго не ниже min_rub
-    return max(nums) < min_rub
+    # Для диапазона берём верхнюю границу, для "от X" / фикс — само число, и переводим в рубли
+    return (max(nums) * rate) < min_rub
 
 
 REMOTE_MARKERS = (
-    "удален",
+    "удаленк",
+    "удаленно",
+    "удаленная работа",
+    "удаленный формат",
+    "удаленный график",
+    "можно удален",
+    "полностью удален",
     "remote",
     "из дома",
     "из любой точки",
@@ -157,13 +176,33 @@ REMOTE_MARKERS = (
     "wfh",
 )
 
+NO_REMOTE_MARKERS = (
+    "без удален",
+    "не удален",
+    "только офис",
+    "строго офис",
+    "работа в офисе",
+)
+
+OFFICE_OR_HYBRID_MARKERS = (
+    "на месте работодателя",
+    "формат работы: гибрид",
+    "формат работы: офис",
+    "(офис)",
+    "(гибрид)",
+    "гибрид",
+    "в офисе",
+    "офис",
+)
+
 ALLOWED_LOCAL_MARKERS = (
     "новосибирск",
     "академгородок",
-    "нск",
     "кольцово",
     "бердск",
 )
+
+NSK_SHORT_RE = re.compile(r"(?<![а-яa-z0-9])нск(?![а-яa-z0-9])")
 
 FOREIGN_OFFICE_CITIES = (
     "москва",
@@ -189,28 +228,71 @@ FOREIGN_OFFICE_CITIES = (
     "хабаровск",
     "сочи",
     "калининград",
+    "ульяновск",
     "минск",
     "алматы",
     "астана",
     "ташкент",
+    "тбилиси",
+    "батуми",
+    "ереван",
+    "баку",
+    "бишкек",
+    "дубай",
+    "лимасол",
+    "белград",
+    "варшава",
+    "прага",
+    "берлин",
+    "лондон",
+    "беларусь",
+    "казахстан",
+    "узбекистан",
+    "грузия",
+    "армения",
+    "кипр",
+    "турция",
+    "оаэ",
+    "сербия",
+    "польша",
 )
 
 
+def _has_remote_marker(text: str) -> bool:
+    """Проверяет, есть ли маркер удалённой работы (и это не отрицание вида 'без удалёнки')."""
+    if any(neg in text for neg in NO_REMOTE_MARKERS):
+        return False
+    return any(m in text for m in REMOTE_MARKERS)
+
+
 def is_wrong_city_office(location: str, title: str, description: str) -> bool:
-    """Возвращает True, если вакансия явно в чужом городе БЕЗ упоминания удалёнки."""
-    loc_norm = normalize_text(location)
-    full_norm = normalize_text(f"{location} {title} {description}")
+    """Возвращает True, если вакансия явно в чужом городе/стране (офис или гибрид) БЕЗ удалёнки."""
+    loc_norm = re.sub(r"\s+", " ", normalize_text(location)).strip()
+    title_norm = re.sub(r"\s+", " ", normalize_text(title)).strip()
+    desc_norm = re.sub(r"\s+", " ", normalize_text(description)).strip()
+    full_norm = f"{loc_norm} {title_norm} {desc_norm}"
 
-    # Если где-либо есть маркер удалёнки или Новосибирска — вакансия подходит по географии
-    if any(m in full_norm for m in REMOTE_MARKERS):
-        return False
-    if any(c in full_norm for c in ALLOWED_LOCAL_MARKERS):
+    # Новосибирск / Академгородок подходит в любом формате (офис/гибрид/удалёнка)
+    # Короткое "нск" проверяем строго по границам слова, чтобы "миНСК" / "бряНСК" не считались Новосибирском!
+    if any(c in full_norm for c in ALLOWED_LOCAL_MARKERS) or NSK_SHORT_RE.search(full_norm):
         return False
 
-    # Если в поле локации явно стоит другой город, а про удалёнку ни слова ни в локации, ни в полном тексте
-    if any(city in loc_norm for city in FOREIGN_OFFICE_CITIES):
-        # Отсекаем, если описание уже загружено (>= 250 символов) или явно указан офис/гибрид
-        if len(description or "") >= 250 or any(w in full_norm for w in ("офис", "гибрид", "на месте работодателя")):
+    # 1. Явный формат из локации или верхней строки "Условия/формат: ..." (hh.ru / Зарплата.ру / Getmatch)
+    first_line = (description or "").split("\n", 1)[0]
+    header_norm = re.sub(r"\s+", " ", normalize_text(f"{location} {first_line}")).strip()
+    has_foreign_city = any(city in loc_norm or city in header_norm for city in FOREIGN_OFFICE_CITIES)
+
+    if has_foreign_city and not _has_remote_marker(header_norm):
+        if any(m in header_norm for m in OFFICE_OR_HYBRID_MARKERS):
+            return True
+
+    # 2. Если где-либо в тексте есть явная удалёнка (не "удаление" и не "без удалёнки") — пропускаем
+    if _has_remote_marker(full_norm):
+        return False
+
+    # 3. Чужой город в локации при загруженном описании (>= 250 символов) или упоминании офиса/гибрида
+    if has_foreign_city:
+        if len(description or "") >= 250 or any(w in full_norm for w in OFFICE_OR_HYBRID_MARKERS):
             return True
 
     return False

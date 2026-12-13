@@ -113,14 +113,16 @@ class TelegramNotifier:
     def is_configured(self) -> bool:
         return bool(self.bot_token and self.chat_id)
 
-    def _send_message(self, text: str) -> bool:
+    def _send_message(self, text: str, reply_markup: dict[str, Any] | None = None) -> bool:
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
-        payload = {
+        payload: dict[str, Any] = {
             "chat_id": self.chat_id,
             "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
         for attempt in range(1, 4):
             try:
                 resp = requests.post(url, json=payload, timeout=15)
@@ -154,6 +156,110 @@ class TelegramNotifier:
                 logger.error("Сетевая ошибка отправки в Telegram: %s", type(exc).__name__)
                 return False
         return False
+
+    @staticmethod
+    def _build_feedback_keyboard(vac_id: int, selected: str = "") -> dict[str, Any]:
+        like_text = "✅ Подходит" if selected == "like" else "👍 Подходит"
+        dislike_text = "❌ Не подходит" if selected == "dislike" else "👎 Не подходит"
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": like_text, "callback_data": f"fb:like:{vac_id}"},
+                    {"text": dislike_text, "callback_data": f"fb:dislike:{vac_id}"},
+                ]
+            ]
+        }
+
+    def sync_feedback(self, db: Any) -> tuple[int, int]:
+        """Забирает накопленные нажатия кнопок 👍/👎 из Telegram getUpdates и сохраняет в БД."""
+        if not self.is_configured:
+            return 0, 0
+
+        offset = int(db.get_meta("tg_update_offset", "0") or "0")
+        url = f"https://api.telegram.org/bot{self.bot_token}/getUpdates"
+        try:
+            resp = requests.get(
+                url,
+                params={"offset": offset, "timeout": 0, "allowed_updates": '["callback_query"]'},
+                timeout=15,
+            )
+            if not resp.ok:
+                logger.warning("Telegram getUpdates ошибка (HTTP %s)", resp.status_code)
+                return 0, 0
+            updates = resp.json().get("result") or []
+        except Exception as exc:
+            logger.warning("Telegram getUpdates сетевой сбой: %s", type(exc).__name__)
+            return 0, 0
+
+        if not updates:
+            return 0, 0
+
+        likes_cnt = 0
+        dislikes_cnt = 0
+        max_update_id = offset - 1
+
+        for upd in updates:
+            upd_id = int(upd.get("update_id", 0))
+            if upd_id > max_update_id:
+                max_update_id = upd_id
+
+            cb = upd.get("callback_query")
+            if not isinstance(cb, dict):
+                continue
+
+            msg = cb.get("message") or {}
+            msg_chat_id = str((msg.get("chat") or {}).get("id", ""))
+            if msg_chat_id and msg_chat_id != str(self.chat_id):
+                continue
+
+            data = str(cb.get("data") or "")
+            match = re.fullmatch(r"fb:(like|dislike):(\d+)", data)
+            if not match:
+                continue
+
+            action, vac_id_str = match.group(1), match.group(2)
+            vac_id = int(vac_id_str)
+            updated = db.set_feedback(vac_id, action)
+            if updated:
+                if action == "like":
+                    likes_cnt += 1
+                else:
+                    dislikes_cnt += 1
+
+            # Подтверждаем клик и обновляем подпись на кнопке в Telegram
+            cb_id = cb.get("id")
+            if cb_id:
+                toast = "✅ Записано: Подходит" if action == "like" else "❌ Записано: Не подходит"
+                try:
+                    requests.post(
+                        f"https://api.telegram.org/bot{self.bot_token}/answerCallbackQuery",
+                        json={"callback_query_id": cb_id, "text": toast},
+                        timeout=8,
+                    )
+                except Exception:
+                    pass
+
+            msg_id = msg.get("message_id")
+            if msg_id and msg_chat_id:
+                try:
+                    requests.post(
+                        f"https://api.telegram.org/bot{self.bot_token}/editMessageReplyMarkup",
+                        json={
+                            "chat_id": msg_chat_id,
+                            "message_id": msg_id,
+                            "reply_markup": self._build_feedback_keyboard(vac_id, selected=action),
+                        },
+                        timeout=8,
+                    )
+                except Exception:
+                    pass
+
+        if max_update_id >= offset:
+            db.set_meta("tg_update_offset", str(max_update_id + 1))
+
+        if likes_cnt or dislikes_cnt:
+            logger.info("Telegram feedback синхронизирован: 👍=%d, 👎=%d", likes_cnt, dislikes_cnt)
+        return likes_cnt, dislikes_cnt
 
     def send_digest(
         self,
@@ -211,7 +317,10 @@ class TelegramNotifier:
 
             card += f"🔗 <a href=\"{_esc(vac.get('url', ''), 400)}\">Открыть вакансию</a>"
 
-            if self._send_message(card):
+            vac_id = vac.get("id")
+            markup = self._build_feedback_keyboard(int(vac_id)) if vac_id else None
+
+            if self._send_message(card, reply_markup=markup):
                 sent_items.append(vac)
             time.sleep(0.45)
 

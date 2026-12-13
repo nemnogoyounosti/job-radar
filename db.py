@@ -67,6 +67,21 @@ class VacancyDB:
             # Автомиграция: очищаем старые записи, упавшие из-за временного сбоя AI, чтобы они могли переоцениться
             conn.execute("DELETE FROM vacancies WHERE summary LIKE 'Ошибка AI-анализа:%'")
 
+            # Мягкая миграция старой БД: добавляем колонку user_feedback ('like' / 'dislike' / '')
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(vacancies)").fetchall()}
+            if "user_feedback" not in cols:
+                conn.execute("ALTER TABLE vacancies ADD COLUMN user_feedback TEXT DEFAULT ''")
+
+            # Служебная таблица для хранения Telegram getUpdates offset и других флагов
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+
     def is_seen(self, source: str, external_id: str, title: str, company: str) -> bool:
         """Проверяет, видели ли мы уже эту вакансию (по ID в источнике или по реальному отпечатку)."""
         with self._connect() as conn:
@@ -137,7 +152,7 @@ class VacancyDB:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT source, external_id, title, company, salary, location, url,
+                SELECT id, source, external_id, title, company, salary, location, url,
                        published_at, description, score, summary, pros, cons, cover_letter, created_at
                 FROM vacancies
                 WHERE score >= ? AND sent_to_telegram = 0
@@ -147,6 +162,60 @@ class VacancyDB:
                 (min_score, limit),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def set_feedback(self, vacancy_id: int, feedback: str) -> dict[str, Any] | None:
+        """Сохраняет оценку пользователя ('like' / 'dislike') для вакансии по её ID."""
+        if feedback not in ("like", "dislike", ""):
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, title, company, location, salary, score FROM vacancies WHERE id = ?",
+                (vacancy_id,),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "UPDATE vacancies SET user_feedback = ? WHERE id = ?",
+                (feedback, vacancy_id),
+            )
+            return dict(row)
+
+    def get_feedback_examples(self, limit_each: int = 8) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Возвращает последние оценки пользователя (likes, dislikes) для дообучения промпта AI."""
+        with self._connect() as conn:
+            likes = conn.execute(
+                """
+                SELECT title, company, location, salary, summary
+                FROM vacancies
+                WHERE user_feedback = 'like'
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit_each,),
+            ).fetchall()
+            dislikes = conn.execute(
+                """
+                SELECT title, company, location, salary, summary
+                FROM vacancies
+                WHERE user_feedback = 'dislike'
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit_each,),
+            ).fetchall()
+            return [dict(r) for r in likes], [dict(r) for r in dislikes]
+
+    def get_meta(self, key: str, default: str = "") -> str:
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+            return str(row["value"]) if row else default
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                (key, str(value)),
+            )
 
     def mark_sent_telegram(self, source: str, external_id: str) -> None:
         with self._connect() as conn:

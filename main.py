@@ -121,6 +121,11 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
 
     logger.info("=== Старт AI-радара вакансий (%s) | dry_run=%s ===", now_str, dry_run)
 
+    notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
+    if not dry_run:
+        # 0. Забираем нажатия кнопок 👍/👎 из Telegram до начала оценки новых вакансий
+        notifier.sync_feedback(db)
+
     # 1. Сбор вакансий со всех источников
     raw_vacancies = collect_vacancies(settings)
     logger.info("Всего собрано сырых вакансий: %d", len(raw_vacancies))
@@ -212,10 +217,13 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
             skipped_archived,
         )
 
+    fb_likes, fb_dislikes = db.get_feedback_examples(limit_each=8)
     scorer = AIScorer(
         api_key="" if no_ai else settings.gemini_api_key,
         model=settings.gemini_model,
         profile=settings.profile,
+        feedback_likes=fb_likes,
+        feedback_dislikes=fb_dislikes,
     )
 
     score_results = scorer.evaluate_vacancies(to_analyze, min_score=settings.min_score)
@@ -276,7 +284,6 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
             )
     else:
         delivery_queue = db.get_unsent_matched(settings.min_score, limit=60)
-        notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
         sent = notifier.send_digest(
             total_collected=len(raw_vacancies),
             new_analyzed=len(processed),

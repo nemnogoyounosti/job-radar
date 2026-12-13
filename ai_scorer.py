@@ -54,8 +54,9 @@ BATCH_SCORING_PROMPT = """Ты — точный карьерный AI-анали
 
 ПРАВИЛА ОЦЕНКИ (score):
 - Строго проверяй ГЕОГРАФИЮ: офис или гибрид НЕ в Новосибирске/Академгородке (Москва, СПб и др.) без возможности полной удалёнки -> сразу score <= 20! Удалёнка подходит из любого города и любой страны.
-- Строго проверяй ЗАРПЛАТУ И ЗАНЯТОСТЬ: если зарплата не указана — балл НЕ снижать! Если явно указана сумма или потолок ниже 60 тыс. ₽ за месяц (включая «от 50 000 ₽» без верхней границы) или это разовая копеечная подработка — score <= 25.
-- Техспец онлайн-школ (GetCourse), чистый PHP-бэкенд (Laravel/Symfony/Yii) и любые ДИЗАЙНЕРЫ (графический, веб-дизайнер, UI/UX, дизайнер креативов, моушн-дизайнер) -> score <= 20.
+- Строго проверяй ЗАРПЛАТУ И ЗАНЯТОСТЬ: если зарплата не указана — балл НЕ снижать! Если явно указана сумма или потолок ниже 60 тыс. ₽ за месяц (включая «от 50 000 ₽» или < 650 USD / < 330 тыс. KZT) или это разовая копеечная подработка — score <= 25.
+- Техспец онлайн-школ (GetCourse), чистый PHP-бэкенд (Laravel/Symfony/Yii), сеньоры/лиды/старшие/архитекторы (Senior, Lead, Старший, Middle+, Архитектор), маркетологи/SMM/менеджеры маркетплейсов/бизнес-аналитики/бизнес-ассистенты и любые ДИЗАЙНЕРЫ (графический, веб-дизайнер, UI/UX, дизайнер креативов, моушн-дизайнер) -> score <= 20.
+- Если внизу передан блок «ЖИВАЯ ОБРАТНАЯ СВЯЗЬ ОТ КАНДИДАТА» (его реальные 👍 Подходит и 👎 Не подходит) — ОБЯЗАТЕЛЬНО ориентируйся на него как на главный критерий вкуса кандидата!
 - НО! WordPress/PHP-вёрстка и Администратор/Контент-менеджер сайта (включая Битрикс, WordPress, Tilda) -> ХОРОШО ПОДХОДЯТ (score 60-85)!
 - 75-100: отличное попадание (вёрстка HTML/CSS/SCSS, сайты под ключ, Tilda/WordPress, админ/контент сайта, веб-мастер, интегратор API/CRM/ботов/n8n, AI-автоматизатор, промпт-инженер, вайбкодинг, Telegram-боты или веб-разработка с Cursor/Claude/Lovable).
 - 55-74: хорошее рабочее совпадение (Junior/младший фронтенд без жёсткого сеньорного React, смежные задачи по сайтам, интеграциям, AI-контенту и автоматизации).
@@ -85,12 +86,40 @@ COVER_LETTER_PROMPT = """Ты — сильный копирайтер откли
 
 
 class AIScorer:
-    def __init__(self, api_key: str, model: str, profile: str) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        profile: str,
+        feedback_likes: list[dict] | None = None,
+        feedback_dislikes: list[dict] | None = None,
+    ) -> None:
         self.api_key = api_key
         self.model = model
         self.profile = profile
+        self.feedback_likes = feedback_likes or []
+        self.feedback_dislikes = feedback_dislikes or []
         self.client = genai.Client(api_key=api_key) if api_key else None
         self._last_call_ts: float = 0.0
+
+    def _build_feedback_block(self) -> str:
+        """Формирует компактный блок реальных оценок 👍/👎 кандидата для самообучения ИИ."""
+        if not self.feedback_likes and not self.feedback_dislikes:
+            return ""
+        lines = ["ЖИВАЯ ОБРАТНАЯ СВЯЗЬ ОТ КАНДИДАТА (главный ориентир вкуса):"]
+        if self.feedback_likes:
+            lines.append("👍 ПОДХОДИТ (такие вакансии оценивай выше):")
+            for item in self.feedback_likes[:8]:
+                lines.append(
+                    f"- {item.get('title', '')} | {item.get('location', '')} | {item.get('salary', '')}"
+                )
+        if self.feedback_dislikes:
+            lines.append("👎 НЕ ПОДХОДИТ (похожие роли, уровни или форматы оценивай <= 25):")
+            for item in self.feedback_dislikes[:8]:
+                lines.append(
+                    f"- {item.get('title', '')} | {item.get('location', '')} | {item.get('salary', '')}"
+                )
+        return "\n".join(lines)
 
     def _respect_rate_limit(self) -> None:
         """Держит вежливую паузу между запросами к бесплатному тарифу Gemini (15 RPM)."""
@@ -166,7 +195,11 @@ class AIScorer:
                 for _ in batch
             ]
 
-        blocks = [f"ПРОФИЛЬ КАНДИДАТА:\n{self.profile}", "СПИСОК ВАКАНСИЙ ДЛЯ ОЦЕНКИ:"]
+        blocks = [f"ПРОФИЛЬ КАНДИДАТА:\n{self.profile}"]
+        fb_block = self._build_feedback_block()
+        if fb_block:
+            blocks.append(fb_block)
+        blocks.append("СПИСОК ВАКАНСИЙ ДЛЯ ОЦЕНКИ:")
         for idx, vac in enumerate(batch):
             blocks.append(
                 f"=== ITEM_ID: {idx} ===\n"
