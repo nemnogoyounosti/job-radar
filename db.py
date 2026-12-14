@@ -67,10 +67,12 @@ class VacancyDB:
             # Автомиграция: очищаем старые записи, упавшие из-за временного сбоя AI, чтобы они могли переоцениться
             conn.execute("DELETE FROM vacancies WHERE summary LIKE 'Ошибка AI-анализа:%'")
 
-            # Мягкая миграция старой БД: добавляем колонку user_feedback ('like' / 'dislike' / '')
+            # Мягкая миграция старой БД: добавляем user_feedback и telegram_message_id
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(vacancies)").fetchall()}
             if "user_feedback" not in cols:
                 conn.execute("ALTER TABLE vacancies ADD COLUMN user_feedback TEXT DEFAULT ''")
+            if "telegram_message_id" not in cols:
+                conn.execute("ALTER TABLE vacancies ADD COLUMN telegram_message_id INTEGER DEFAULT 0")
 
             # Служебная таблица для хранения Telegram getUpdates offset и других флагов
             conn.execute(
@@ -169,7 +171,7 @@ class VacancyDB:
             return None
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT id, title, company, location, salary, score FROM vacancies WHERE id = ?",
+                "SELECT id, title, company, location, salary, score, telegram_message_id FROM vacancies WHERE id = ?",
                 (vacancy_id,),
             ).fetchone()
             if not row:
@@ -217,11 +219,11 @@ class VacancyDB:
                 (key, str(value)),
             )
 
-    def mark_sent_telegram(self, source: str, external_id: str) -> None:
+    def mark_sent_telegram(self, source: str, external_id: str, message_id: int = 0) -> None:
         with self._connect() as conn:
             conn.execute(
-                "UPDATE vacancies SET sent_to_telegram = 1 WHERE source = ? AND external_id = ?",
-                (source, external_id),
+                "UPDATE vacancies SET sent_to_telegram = 1, telegram_message_id = ? WHERE source = ? AND external_id = ?",
+                (int(message_id or 0), source, external_id),
             )
 
     def mark_exported_sheets(self, source: str, external_id: str) -> None:

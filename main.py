@@ -291,7 +291,7 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
             max_cards=settings.max_telegram_cards,
         )
         for item in sent:
-            db.mark_sent_telegram(item["source"], item["external_id"])
+            db.mark_sent_telegram(item["source"], item["external_id"], int(item.get("telegram_message_id") or 0))
 
         sheets = GoogleSheetsExporter(
             sheet_id=settings.google_sheets_id,
