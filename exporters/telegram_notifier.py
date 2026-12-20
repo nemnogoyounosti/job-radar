@@ -238,6 +238,7 @@ class TelegramNotifier:
             action = ""
             vac_id = 0
             card_msg_id = 0
+            user_msg_id = 0
 
             # 1. Надёжный путь: обычное сообщение /start like_491 или /start dislike_491 (хранится в Telegram 24 часа!)
             msg = upd.get("message")
@@ -250,6 +251,7 @@ class TelegramNotifier:
                 if m:
                     action = m.group(1)
                     vac_id = int(m.group(2))
+                    user_msg_id = int(msg.get("message_id") or 0)
 
             # 2. Резервный путь: callback_query (если нажата старая кнопка во время активного прогона)
             cb = upd.get("callback_query")
@@ -286,6 +288,18 @@ class TelegramNotifier:
                     dislikes_cnt += 1
                 if not card_msg_id:
                     card_msg_id = int(updated.get("telegram_message_id") or 0)
+                if user_msg_id > 0:
+                    try:
+                        requests.post(
+                            f"https://api.telegram.org/bot{self.bot_token}/deleteMessage",
+                            json={
+                                "chat_id": self.chat_id,
+                                "message_id": user_msg_id,
+                            },
+                            timeout=8,
+                        )
+                    except Exception:
+                        pass
 
             # Перекрашиваем кнопку на исходной карточке вакансии в ✅ Подходит / ❌ Не подходит
             if card_msg_id:
@@ -335,7 +349,7 @@ class TelegramNotifier:
             f"• Отправляю сейчас: <b>{len(to_send)}</b>"
         )
         if queued_for_next > 0:
-            summary_text += f"\n• В очереди на следующий выпуск (через 20 мин): <b>{queued_for_next}</b> (ничего не пропадёт)"
+            summary_text += f"\n• В очереди на следующий выпуск: <b>{queued_for_next}</b> (ничего не пропадёт)"
 
         self._send_message(summary_text)
         time.sleep(0.4)

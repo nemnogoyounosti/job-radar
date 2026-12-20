@@ -57,6 +57,7 @@ BATCH_SCORING_PROMPT = """Ты — точный карьерный AI-анали
 - Строго проверяй ГЕОГРАФИЮ: офис или гибрид НЕ в Новосибирске/Академгородке (Москва, СПб и др.) без возможности полной удалёнки -> сразу score <= 20! Удалёнка подходит из любого города и любой страны.
 - Строго проверяй ЗАРПЛАТУ И ЗАНЯТОСТЬ: если зарплата не указана — балл НЕ снижать! Если явно указана сумма или потолок ниже 60 тыс. ₽ за месяц (включая «от 50 000 ₽» или < 650 USD / < 330 тыс. KZT) или это разовая копеечная подработка — score <= 25.
 - Техспец онлайн-школ (GetCourse), WordPress / WP, Tilda Zero Block, чистый PHP-бэкенд (Laravel/Symfony/Yii), сеньоры/лиды/старшие/архитекторы (Senior, Lead, Старший, Middle+, Архитектор), маркетологи/SMM/менеджеры маркетплейсов/бизнес-аналитики/бизнес-ассистенты и любые ДИЗАЙНЕРЫ (графический, веб-дизайнер, UI/UX, дизайнер креативов, моушн-дизайнер) -> score <= 20.
+- Видеомонтажёры, SEO/GEO-специалисты, продакт/проджект-менеджеры (включая стажёров Product Manager, Business Analysis, Business Development, Operations Assistant), сценаристы чат-ботов без разработки, SMM/контент-менеджеры соцсетей (кросспостинг, вёрстка постов для VK/Telegram), а также посты-дайджесты/подборки из нескольких вакансий -> score <= 25.
 - Если внизу передан блок «ЖИВАЯ ОБРАТНАЯ СВЯЗЬ ОТ КАНДИДАТА» (его реальные 👍 Подходит и 👎 Не подходит) — ОБЯЗАТЕЛЬНО ориентируйся на него как на главный критерий вкуса кандидата!
 - НО! Администратор/Контент-менеджер сайта (кроме WordPress), HTML/CSS-вёрстка и интеграции -> ХОРОШО ПОДХОДЯТ (score 60-85)!
 - 75-100: отличное попадание (вёрстка HTML/CSS/SCSS, сайты, админ/контент сайта, веб-мастер, интегратор API/CRM/ботов/n8n, AI-автоматизатор, промпт-инженер, вайбкодинг, Telegram-боты или веб-разработка с ИИ).
@@ -123,15 +124,23 @@ class AIScorer:
         lines = ["ЖИВАЯ ОБРАТНАЯ СВЯЗЬ ОТ КАНДИДАТА (главный ориентир вкуса):"]
         if self.feedback_likes:
             lines.append("👍 ПОДХОДИТ (такие вакансии оценивай выше):")
-            for item in self.feedback_likes[:8]:
+            for item in self.feedback_likes[:15]:
+                summary = str(item.get("summary") or "").strip()[:140]
+                company = str(item.get("company") or "").strip()
+                comp_part = f" ({company})" if company else ""
+                sum_part = f" — {summary}" if summary else ""
                 lines.append(
-                    f"- {item.get('title', '')} | {item.get('location', '')} | {item.get('salary', '')}"
+                    f"- {item.get('title', '')}{comp_part} | {item.get('location', '')} | {item.get('salary', '')}{sum_part}"
                 )
         if self.feedback_dislikes:
             lines.append("👎 НЕ ПОДХОДИТ (похожие роли, уровни или форматы оценивай <= 25):")
-            for item in self.feedback_dislikes[:8]:
+            for item in self.feedback_dislikes[:15]:
+                summary = str(item.get("summary") or "").strip()[:140]
+                company = str(item.get("company") or "").strip()
+                comp_part = f" ({company})" if company else ""
+                sum_part = f" — {summary}" if summary else ""
                 lines.append(
-                    f"- {item.get('title', '')} | {item.get('location', '')} | {item.get('salary', '')}"
+                    f"- {item.get('title', '')}{comp_part} | {item.get('location', '')} | {item.get('salary', '')}{sum_part}"
                 )
         return "\n".join(lines)
 

@@ -62,13 +62,45 @@ CANDIDATE_RESUME_MARKERS = (
 )
 
 
+# Маркеры дайджестов/подборок из нескольких вакансий (отсекаются до AI)
+DIGEST_MARKERS = (
+    "подборка",
+    "вакансии за ",
+    "дайджест",
+    "топ вакансий",
+    "свежие вакансии за",
+    "список вакансий",
+)
+
+GENERIC_TITLE_HEADERS = {
+    "вакансия",
+    "новая вакансия",
+    "свежая вакансия",
+    "[свежая вакансия]",
+    "вакансия дня",
+    "горячая вакансия",
+    "срочная вакансия",
+}
+
+
 def _extract_title(text: str) -> str:
-    """Берёт первую содержательную строку поста как заголовок вакансии."""
+    """Берёт первую содержательную строку поста с названием роли, пропуская шаблонные шапки и хэштеги."""
+    fallback = ""
     for line in text.splitlines():
         clean = re.sub(r"\s+", " ", line).strip(" •-—#*🔥⚡🚀💼📌🟢")
-        if len(clean) >= 6:
-            return clean[:120]
-    return text[:100].strip() or "Вакансия из Telegram"
+        if len(clean) < 6:
+            continue
+        if not fallback:
+            fallback = clean[:120]
+
+        low = normalize_text(clean).strip(" []:()!.,")
+        if low in GENERIC_TITLE_HEADERS or f"[{low}]" in GENERIC_TITLE_HEADERS:
+            continue
+        # Пропускаем строки, состоящие только из хэштегов (например, "#вакансия #job #работа")
+        if re.fullmatch(r"(?:#[a-zа-яё0-9_]+\s*)+", normalize_text(line).strip()):
+            continue
+        return clean[:120]
+    return fallback or text[:100].strip() or "Вакансия из Telegram"
 
 
 def _extract_text_with_links(text_el: Tag) -> str:
@@ -125,6 +157,8 @@ def _fetch_single_channel(
             continue
 
         low = normalize_text(raw_text)
+        if any(dm in low[:250] for dm in DIGEST_MARKERS):
+            continue
         if any(rm in low for rm in CANDIDATE_RESUME_MARKERS):
             continue
         if not any(marker in low for marker in JOB_MARKERS):

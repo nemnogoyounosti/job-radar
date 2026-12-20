@@ -217,7 +217,7 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
             skipped_archived,
         )
 
-    fb_likes, fb_dislikes = db.get_feedback_examples(limit_each=8)
+    fb_likes, fb_dislikes = db.get_feedback_examples(limit_each=15)
     scorer = AIScorer(
         api_key="" if no_ai else settings.gemini_api_key,
         model=settings.gemini_model,

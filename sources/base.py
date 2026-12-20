@@ -280,7 +280,7 @@ def is_wrong_city_office(location: str, title: str, description: str) -> bool:
     # 1. Явный формат из локации или верхней строки "Условия/формат: ..." (hh.ru / Зарплата.ру / Getmatch)
     first_line = (description or "").split("\n", 1)[0]
     header_norm = re.sub(r"\s+", " ", normalize_text(f"{location} {first_line}")).strip()
-    has_foreign_city = any(city in loc_norm or city in header_norm for city in FOREIGN_OFFICE_CITIES)
+    has_foreign_city = any(city in loc_norm or city in header_norm or city in title_norm for city in FOREIGN_OFFICE_CITIES)
 
     if has_foreign_city and not _has_remote_marker(header_norm):
         if any(m in header_norm for m in OFFICE_OR_HYBRID_MARKERS):
