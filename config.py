@@ -26,6 +26,10 @@ class Settings:
     google_credentials_json: str
     tz_offset_hours: int
     gemini_api_keys: list[str] = field(default_factory=list)
+    mistral_api_key: str = ""
+    mistral_model: str = "mistral-small-latest"
+    groq_api_key: str = ""
+    groq_model: str = "llama-3.3-70b-versatile"
 
     # Настройки из config.yaml
     queries: list[str] = field(default_factory=list)
@@ -70,6 +74,10 @@ def load_settings(config_path: Path | None = None) -> Settings:
         gemini_api_key=gemini_keys[0] if gemini_keys else "",
         gemini_api_keys=gemini_keys,
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
+        mistral_api_key=os.getenv("MISTRAL_API_KEY", "").strip(),
+        mistral_model=os.getenv("MISTRAL_MODEL", "mistral-small-latest").strip() or "mistral-small-latest",
+        groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
+        groq_model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile",
         telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
         telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
         hh_access_token=os.getenv("HH_ACCESS_TOKEN", "").strip(),

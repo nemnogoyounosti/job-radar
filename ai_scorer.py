@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 import logging
 import random
+import re
 import time
 from dataclasses import dataclass
 
+import requests
 from google import genai
 from google.genai import types
 
@@ -112,6 +114,21 @@ LETTER_ANGLES = (
 )
 
 
+def _parse_json_lenient(raw: str) -> dict | None:
+    """Парсит JSON, снимая возможную markdown-обёртку ```json ... ``` от резервных моделей."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE)
+    if m:
+        text = m.group(1).strip()
+    try:
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
 _clean_cover_letter = clean_cover_letter
 
 
@@ -124,6 +141,10 @@ class AIScorer:
         feedback_likes: list[dict] | None = None,
         feedback_dislikes: list[dict] | None = None,
         api_keys: list[str] | None = None,
+        mistral_api_key: str = "",
+        mistral_model: str = "mistral-small-latest",
+        groq_api_key: str = "",
+        groq_model: str = "llama-3.3-70b-versatile",
     ) -> None:
         keys: list[str] = []
         for raw in list(api_keys or []) + ([api_key] if api_key else []):
@@ -141,11 +162,36 @@ class AIScorer:
         self._key_idx = 0
         self._last_call_ts: float = 0.0
 
+        self._fallback_providers: list[dict[str, str]] = []
+        if mistral_api_key.strip():
+            self._fallback_providers.append(
+                {
+                    "name": "Mistral",
+                    "url": "https://api.mistral.ai/v1/chat/completions",
+                    "api_key": mistral_api_key.strip(),
+                    "model": mistral_model or "mistral-small-latest",
+                }
+            )
+        if groq_api_key.strip():
+            self._fallback_providers.append(
+                {
+                    "name": "Groq",
+                    "url": "https://api.groq.com/openai/v1/chat/completions",
+                    "api_key": groq_api_key.strip(),
+                    "model": groq_model or "llama-3.3-70b-versatile",
+                }
+            )
+        self._disabled_providers: set[str] = set()
+
     @property
     def client(self) -> genai.Client | None:
         if not self._clients:
             return None
         return self._clients[self._key_idx]
+
+    @property
+    def has_ai(self) -> bool:
+        return bool(self._clients or self._fallback_providers)
 
     def _build_feedback_block(self) -> str:
         """Формирует компактный блок реальных оценок 👍/👎 кандидата для самообучения ИИ."""
@@ -190,72 +236,150 @@ class AIScorer:
                 chain.append(fb)
         return chain
 
+    def _call_openai_compat_json(
+        self,
+        provider: dict[str, str],
+        system_prompt: str,
+        user_prompt: str,
+        label: str,
+        temperature: float = 0.3,
+    ) -> dict | None:
+        """Вызывает резервный OpenAI-совместимый API (Mistral / Groq) со строгим JSON-ответом."""
+        name = provider["name"]
+        payload = {
+            "model": provider["model"],
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+        }
+        headers = {
+            "Authorization": f"Bearer {provider['api_key']}",
+            "Content-Type": "application/json",
+        }
+
+        for attempt in range(1, 3):
+            try:
+                resp = requests.post(provider["url"], json=payload, headers=headers, timeout=45)
+                if resp.status_code in (401, 402, 403):
+                    logger.warning(
+                        "%s [%s]: HTTP %d — отключаю провайдера на этот запуск.",
+                        name,
+                        label,
+                        resp.status_code,
+                    )
+                    self._disabled_providers.add(name)
+                    return None
+                if resp.status_code in (429, 503):
+                    wait = 4 * attempt
+                    logger.warning(
+                        "%s [%s]: HTTP %d (попытка %d/2). Пауза %dс...",
+                        name,
+                        label,
+                        resp.status_code,
+                        attempt,
+                        wait,
+                    )
+                    time.sleep(wait)
+                    continue
+                if not resp.ok:
+                    logger.warning("%s [%s]: HTTP %d: %s", name, label, resp.status_code, resp.text[:160])
+                    return None
+                data = resp.json()
+                content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                parsed = _parse_json_lenient(content)
+                if parsed is not None:
+                    return parsed
+                logger.warning("%s [%s]: не удалось распарсить JSON-ответ.", name, label)
+                return None
+            except Exception as exc:
+                logger.warning("%s [%s] сетевой сбой (попытка %d/2): %s", name, label, attempt, exc)
+                if attempt < 2:
+                    time.sleep(3)
+        return None
+
     def _call_json(self, system_prompt: str, user_prompt: str, label: str, temperature: float = 0.3) -> dict | None:
-        """Выполняет запрос к Gemini со строгим JSON-ответом и надёжными ретраями при 503/429."""
-        if not self.client:
+        """Каскадный запрос JSON: Gemini (с ротацией ключей) -> резервный Mistral -> резервный Groq."""
+        if not self.has_ai:
             return None
 
-        # Повторяем запросы на рабочей модели с нарастающей паузой (старые 2.5 модели отдают 404 на новых ключах)
-        attempts_chain = [self.model, self.model, self.model, self.model]
-        last_err: Exception | None = None
-        for attempt, active_model in enumerate(attempts_chain, start=1):
-            self._respect_rate_limit()
-            try:
-                self._last_call_ts = time.monotonic()
-                response = self.client.models.generate_content(
-                    model=active_model,
-                    contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_prompt,
-                        temperature=temperature,
-                        response_mime_type="application/json",
-                    ),
-                )
-                raw = (response.text or "").strip()
-                return json.loads(raw)
-            except Exception as exc:
-                last_err = exc
-                err_str = str(exc)
-                is_overload = "503" in err_str or "UNAVAILABLE" in err_str
-                is_rate_limit = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str
-                is_auth_err = "401" in err_str or "403" in err_str
-                if (is_rate_limit or is_auth_err) and len(self._clients) > 1:
-                    self._key_idx = (self._key_idx + 1) % len(self._clients)
-                    logger.warning(
-                        "Gemini [%s]: ошибка %s — переключаюсь на резервный ключ #%d/%d...",
-                        label,
-                        "429" if is_rate_limit else "401/403",
-                        self._key_idx + 1,
-                        len(self._clients),
+        # 1. Основной провайдер: Gemini (3 попытки, ротация ключей при 429/401/403)
+        if self._clients:
+            attempts_chain = [self.model, self.model, self.model]
+            last_err: Exception | None = None
+            for attempt, active_model in enumerate(attempts_chain, start=1):
+                self._respect_rate_limit()
+                try:
+                    self._last_call_ts = time.monotonic()
+                    response = self.client.models.generate_content(
+                        model=active_model,
+                        contents=user_prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_prompt,
+                            temperature=temperature,
+                            response_mime_type="application/json",
+                        ),
                     )
-                    time.sleep(1.5)
-                    continue
-                wait = (3 * attempt) if is_overload else ((6 * attempt) if is_rate_limit else (2 * attempt))
-                logger.warning(
-                    "Gemini сбой [%s | %s] (попытка %d/%d): %s. Пауза %dс...",
-                    label,
-                    active_model,
-                    attempt,
-                    len(attempts_chain),
-                    "перегрузка сервера (503)" if is_overload else ("лимит (429)" if is_rate_limit else exc),
-                    wait,
-                )
-                time.sleep(wait)
+                    parsed = _parse_json_lenient(response.text or "")
+                    if parsed is not None:
+                        return parsed
+                    raise ValueError("Пустой или невалидный JSON от Gemini")
+                except Exception as exc:
+                    last_err = exc
+                    err_str = str(exc)
+                    is_overload = "503" in err_str or "UNAVAILABLE" in err_str
+                    is_rate_limit = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str
+                    is_auth_err = "401" in err_str or "403" in err_str
+                    if (is_rate_limit or is_auth_err) and len(self._clients) > 1:
+                        self._key_idx = (self._key_idx + 1) % len(self._clients)
+                        logger.warning(
+                            "Gemini [%s]: ошибка %s — переключаюсь на резервный ключ #%d/%d...",
+                            label,
+                            "429" if is_rate_limit else "401/403",
+                            self._key_idx + 1,
+                            len(self._clients),
+                        )
+                        time.sleep(1.5)
+                        continue
+                    wait = (3 * attempt) if is_overload else ((6 * attempt) if is_rate_limit else (2 * attempt))
+                    logger.warning(
+                        "Gemini сбой [%s | %s] (попытка %d/%d): %s. Пауза %dс...",
+                        label,
+                        active_model,
+                        attempt,
+                        len(attempts_chain),
+                        "перегрузка сервера (503)" if is_overload else ("лимит (429)" if is_rate_limit else exc),
+                        wait,
+                    )
+                    time.sleep(wait)
 
-        logger.error("Gemini недоступен после %d попыток [%s]: %s", len(attempts_chain), label, last_err)
+            logger.error("Gemini недоступен после %d попыток [%s]: %s", len(attempts_chain), label, last_err)
+
+        # 2. Резервные провайдеры: Mistral -> Groq
+        for provider in self._fallback_providers:
+            name = provider["name"]
+            if name in self._disabled_providers:
+                continue
+            logger.info("Переключаюсь на резервный LLM-провайдер %s (%s) [%s]...", name, provider["model"], label)
+            parsed = self._call_openai_compat_json(provider, system_prompt, user_prompt, label, temperature)
+            if parsed is not None:
+                return parsed
+
         return None
 
     def score_batch(self, batch: list[Vacancy]) -> list[ScoreResult]:
         """Фаза 1: пакетно оценивает до 6 вакансий за 1 запрос к Gemini."""
         if not batch:
             return []
-        if not self.client:
+        if not self.has_ai:
             return [
                 ScoreResult(
                     score=50,
-                    summary="AI отключён (не задан GEMINI_API_KEY).",
+                    summary="AI отключён (не заданы ключи Gemini/Mistral/Groq).",
                     pros="—",
-                    cons="Требуется ключ GEMINI_API_KEY для оценки.",
+                    cons="Требуется GEMINI_API_KEY, MISTRAL_API_KEY или GROQ_API_KEY.",
                 )
                 for _ in batch
             ]
@@ -312,7 +436,7 @@ class AIScorer:
 
     def generate_cover_letter(self, vacancy: Vacancy, scored: ScoreResult) -> str:
         """Фаза 2: генерирует живой, неповторяющийся черновик письма для каждой подходящей вакансии."""
-        if not self.client:
+        if not self.has_ai:
             return ""
 
         angle = random.choice(LETTER_ANGLES)
@@ -389,7 +513,7 @@ class AIScorer:
         matched_indices = [
             i for i, res in enumerate(all_results) if not res.ai_error and res.score >= min_score
         ]
-        if matched_indices and self.client:
+        if matched_indices and self.has_ai:
             logger.info(
                 "Фаза 2: генерация персональных черновиков с хуком для %d подходящих вакансий...",
                 len(matched_indices),

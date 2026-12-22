@@ -227,6 +227,10 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
         profile=settings.profile,
         feedback_likes=fb_likes,
         feedback_dislikes=fb_dislikes,
+        mistral_api_key="" if no_ai else settings.mistral_api_key,
+        mistral_model=settings.mistral_model,
+        groq_api_key="" if no_ai else settings.groq_api_key,
+        groq_model=settings.groq_model,
     )
 
     score_results = scorer.evaluate_vacancies(to_analyze, min_score=settings.min_score)
