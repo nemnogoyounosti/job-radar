@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 
 import requests
@@ -45,6 +46,40 @@ def _format_salary(sal: dict | None) -> str:
     return "Не указана"
 
 
+NSK_AREA_ID = 4
+NSK_LOCAL_QUERIES = (
+    "верстальщик",
+    "веб-разработчик",
+    "разработчик сайтов",
+    "администратор сайта",
+    "контент-менеджер сайта",
+    "Tilda",
+    "AI",
+)
+NSK_AREA_MARKERS = ("новосибирск", "бердск", "кольцово", "академгородок")
+
+
+def _title_matches_query(title: str, query: str) -> bool:
+    """Проверяет, что заголовок реально содержит все токены запроса (защита от размытой выдачи hh.ru)."""
+    t_norm = (title or "").lower().replace("ё", "е")
+    q_norm = (query or "").lower().replace("ё", "е")
+    tokens = re.findall(r"[a-zа-я0-9]+", q_norm)
+    if not tokens:
+        return True
+    for tok in tokens:
+        if len(tok) <= 3:
+            if not re.search(rf"(?<![a-zа-я0-9]){re.escape(tok)}(?![a-zа-я0-9])", t_norm):
+                return False
+        elif len(tok) == 4:
+            if tok not in t_norm:
+                return False
+        else:
+            stem = tok[: max(6, len(tok) - 2)] if len(tok) >= 8 else tok[: max(4, len(tok) - 2)]
+            if stem not in t_norm:
+                return False
+    return True
+
+
 def _build_query_plan(queries: list[str], fulltext_queries: list[str] | None) -> list[tuple[str, bool]]:
     """Возвращает список (текст_запроса, искать_только_в_заголовке)."""
     plan: list[tuple[str, bool]] = [(q, True) for q in queries if q]
@@ -70,18 +105,29 @@ def _fetch_via_api(
     seen_ids: set[str] = set()
     per_query = max(3, (max_items + len(query_plan) - 1) // max(len(query_plan), 1))
 
-    for query, title_only in query_plan:
+    # Проход 1: удалёнка по всем запросам; Проход 2: офис/гибрид строго в Новосибирске (area=4)
+    passes: list[tuple[str, bool, int, int, int | None, bool]] = [
+        (q, title_only, per_query, 3, None, True) for q, title_only in query_plan
+    ]
+    if not remote_only:
+        for lq in NSK_LOCAL_QUERIES:
+            passes.append((lq, True, 2, 7, NSK_AREA_ID, False))
+
+    for query, title_only, limit_q, period_days, area_id, force_remote in passes:
         query_items: list[Vacancy] = []
         params: dict[str, str | int] = {
-            "host": host,
             "text": query,
-            "per_page": min(per_query * 2, 20),
+            "per_page": min(limit_q * 2, 20),
             "order_by": "publication_time",
-            "period": 3,
+            "period": period_days,
         }
+        if area_id is not None:
+            params["area"] = area_id
+        else:
+            params["host"] = host
         if title_only:
             params["search_field"] = "name"
-        if remote_only:
+        if force_remote:
             params["schedule"] = "remote"
 
         try:
@@ -95,26 +141,32 @@ def _fetch_via_api(
             continue
 
         for item in items:
-            if len(query_items) >= per_query:
+            if len(query_items) >= limit_q:
                 break
             ext_id = str(item.get("id") or "").strip()
             if not ext_id or ext_id in seen_ids:
+                continue
+
+            title = str(item.get("name") or "Без названия").strip()
+            area = (item.get("area") or {}).get("name") or "Не указан"
+            if title_only and not _title_matches_query(title, query):
+                continue
+            if area_id == NSK_AREA_ID and not any(c in area.lower() for c in NSK_AREA_MARKERS):
                 continue
             seen_ids.add(ext_id)
 
             snippet = item.get("snippet") or {}
             desc = f"Требования: {snippet.get('requirement') or ''} Обязанности: {snippet.get('responsibility') or ''}".strip()
-            area = (item.get("area") or {}).get("name") or "Не указан"
             schedule = (item.get("schedule") or {}).get("name") or ""
             work_fmt = ", ".join((wf.get("name") or "") for wf in (item.get("work_format") or []) if wf.get("name"))
-            fmt_label = work_fmt or schedule
+            fmt_label = work_fmt or schedule or ("Удалённо" if force_remote else "")
             location = f"{area} ({fmt_label})" if fmt_label else area
 
             query_items.append(
                 Vacancy(
                     source=source_name,
                     external_id=ext_id,
-                    title=str(item.get("name") or "Без названия").strip(),
+                    title=title,
                     company=str((item.get("employer") or {}).get("name") or "Не указана").strip(),
                     url=str(item.get("alternate_url") or ""),
                     salary=_format_salary(item.get("salary")),
@@ -151,18 +203,29 @@ def _fetch_via_ssr(
     seen_ids: set[str] = set()
     per_query = max(3, (max_items + len(query_plan) - 1) // max(len(query_plan), 1))
 
-    for query, title_only in query_plan:
+    # Проход 1: удалёнка по всем запросам (не тратим слоты на офисы в чужих городах);
+    # Проход 2: локальный офис/гибрид строго в Новосибирске (area=4)
+    passes: list[tuple[str, bool, int, int, int | None, bool]] = [
+        (q, title_only, per_query, 3, None, True) for q, title_only in query_plan
+    ]
+    if not remote_only:
+        for lq in NSK_LOCAL_QUERIES:
+            passes.append((lq, True, 2, 7, NSK_AREA_ID, False))
+
+    for query, title_only, limit_q, period_days, area_id, force_remote in passes:
         query_items: list[Vacancy] = []
         params: dict[str, str | int] = {
             "text": query,
-            "items_on_page": min(per_query * 2, 20),
+            "items_on_page": min(limit_q * 2, 20),
             "order_by": "publication_time",
-            "search_period": 3,
+            "search_period": period_days,
         }
         if title_only:
             params["search_field"] = "name"
-        if remote_only:
+        if force_remote:
             params["schedule"] = "remote"
+        if area_id is not None:
+            params["area"] = area_id
 
         try:
             resp = requests.get(f"{web_base}/search/vacancy", params=params, headers=BROWSER_HEADERS, timeout=15)
@@ -179,18 +242,23 @@ def _fetch_via_ssr(
             continue
 
         for item in vacs:
-            if len(query_items) >= per_query:
+            if len(query_items) >= limit_q:
                 break
             ext_id = str(item.get("vacancyId") or item.get("id") or "").strip()
             if not ext_id or ext_id in seen_ids:
                 continue
-            seen_ids.add(ext_id)
 
             title = str(item.get("name") or "Без названия").strip()
+            area = str((item.get("area") or {}).get("name") or "Не указан").strip()
+            if title_only and not _title_matches_query(title, query):
+                continue
+            if area_id == NSK_AREA_ID and not any(c in area.lower() for c in NSK_AREA_MARKERS):
+                continue
+            seen_ids.add(ext_id)
+
             company = str((item.get("company") or {}).get("name") or "Не указана").strip()
             url = str((item.get("links") or {}).get("desktop") or f"{web_base}/vacancy/{ext_id}")
-            area = str((item.get("area") or {}).get("name") or "Не указан").strip()
-            fmt = _extract_ssr_work_format(item)
+            fmt = _extract_ssr_work_format(item) or ("Удалённо" if force_remote else "")
             location = f"{area} ({fmt})" if fmt else area
 
             snippet = item.get("snippet") or {}
