@@ -25,6 +25,7 @@ class Settings:
     google_sheets_id: str
     google_credentials_json: str
     tz_offset_hours: int
+    gemini_api_keys: list[str] = field(default_factory=list)
 
     # Настройки из config.yaml
     queries: list[str] = field(default_factory=list)
@@ -58,8 +59,16 @@ def load_settings(config_path: Path | None = None) -> Settings:
     scoring_cfg = raw.get("scoring", {})
     sources_cfg = raw.get("sources", {})
 
+    raw_keys = os.getenv("GEMINI_API_KEYS", "") + "\n" + os.getenv("GEMINI_API_KEY", "")
+    gemini_keys: list[str] = []
+    for part in raw_keys.replace(",", "\n").splitlines():
+        k = part.strip()
+        if k and k not in gemini_keys:
+            gemini_keys.append(k)
+
     settings = Settings(
-        gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+        gemini_api_key=gemini_keys[0] if gemini_keys else "",
+        gemini_api_keys=gemini_keys,
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
         telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
         telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),

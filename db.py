@@ -12,6 +12,29 @@ from typing import Any
 from sources.base import is_real_company
 
 
+CANONICAL_JOB_URL_PATTERNS = (
+    ("hh", re.compile(r"hh\.ru/vacancy/(\d+)", re.IGNORECASE)),
+    ("zarplata", re.compile(r"zarplata\.ru/vacancy/(\d+)", re.IGNORECASE)),
+    ("habr", re.compile(r"career\.habr\.com/vacancies/(\d+)", re.IGNORECASE)),
+    ("getmatch", re.compile(r"getmatch\.ru/vacancies/(\d+)", re.IGNORECASE)),
+    ("geekjob", re.compile(r"geekjob\.ru/vacancy/([a-f0-9]+)", re.IGNORECASE)),
+)
+
+
+def extract_canonical_job_refs(url: str, description: str) -> list[tuple[str, str]]:
+    """Извлекает ссылки на оригинальные вакансии (hh/zarplata/habr/getmatch/geekjob) для кросс-дедупликации."""
+    blob = f"{url or ''}\n{description or ''}"
+    refs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for src, pat in CANONICAL_JOB_URL_PATTERNS:
+        for job_id in pat.findall(blob):
+            ref = (src, job_id)
+            if ref not in seen:
+                seen.add(ref)
+                refs.append(ref)
+    return refs
+
+
 def make_fingerprint(title: str, company: str) -> str:
     """Создаёт стабильный отпечаток (название + компания), чтобы ловить дубли между разными сайтами."""
     norm = f"{title} {company}".lower().replace("ё", "е")
@@ -84,8 +107,16 @@ class VacancyDB:
                 """
             )
 
-    def is_seen(self, source: str, external_id: str, title: str, company: str) -> bool:
-        """Проверяет, видели ли мы уже эту вакансию (по ID в источнике или по реальному отпечатку)."""
+    def is_seen(
+        self,
+        source: str,
+        external_id: str,
+        title: str,
+        company: str,
+        url: str = "",
+        description: str = "",
+    ) -> bool:
+        """Проверяет, видели ли мы уже эту вакансию (по ID, реальному отпечатку или ссылке на первоисточник)."""
         with self._connect() as conn:
             if is_real_company(company):
                 fp = make_fingerprint(title, company)
@@ -105,7 +136,17 @@ class VacancyDB:
                     "SELECT 1 FROM vacancies WHERE source = ? AND external_id = ? LIMIT 1",
                     (source, external_id),
                 ).fetchone()
-            return row is not None
+            if row is not None:
+                return True
+
+            for ref_src, ref_id in extract_canonical_job_refs(url, description):
+                ref_row = conn.execute(
+                    "SELECT 1 FROM vacancies WHERE source = ? AND external_id = ? LIMIT 1",
+                    (ref_src, ref_id),
+                ).fetchone()
+                if ref_row is not None:
+                    return True
+            return False
 
     def save_vacancy(self, data: dict[str, Any]) -> int:
         """Сохраняет обработанную вакансию и возвращает её ID."""

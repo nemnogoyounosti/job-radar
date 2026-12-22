@@ -12,13 +12,17 @@ from __future__ import annotations
 import json
 import logging
 import random
-import re
 import time
 from dataclasses import dataclass
 
 from google import genai
 from google.genai import types
 
+from letter_guard import (
+    EDITOR_REWRITE_PROMPT,
+    clean_cover_letter,
+    detect_cover_letter_violations,
+)
 from sources.base import Vacancy
 
 logger = logging.getLogger(__name__)
@@ -108,35 +112,40 @@ LETTER_ANGLES = (
 )
 
 
-def _clean_cover_letter(text: str) -> str:
-    """Нормализует отклик: одна строка без переносов, без тире, двоеточий и точек с запятой."""
-    cleaned = re.sub(r"[\r\n]+", " ", str(text or ""))
-    cleaned = re.sub(r"\s*[—–]\s*", ", ", cleaned)
-    cleaned = re.sub(r"\s+-\s+", ", ", cleaned)
-    cleaned = re.sub(r"\s*[:;]\s*", ", ", cleaned)
-    cleaned = re.sub(r"\s+([,.!?])", r"\1", cleaned)
-    cleaned = re.sub(r",\s*,+", ", ", cleaned)
-    cleaned = re.sub(r"\.\s*,", ". ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned
+_clean_cover_letter = clean_cover_letter
 
 
 class AIScorer:
     def __init__(
         self,
-        api_key: str,
-        model: str,
-        profile: str,
+        api_key: str = "",
+        model: str = "gemini-3.5-flash-lite",
+        profile: str = "",
         feedback_likes: list[dict] | None = None,
         feedback_dislikes: list[dict] | None = None,
+        api_keys: list[str] | None = None,
     ) -> None:
-        self.api_key = api_key
+        keys: list[str] = []
+        for raw in list(api_keys or []) + ([api_key] if api_key else []):
+            for part in str(raw or "").replace(",", "\n").splitlines():
+                k = part.strip()
+                if k and k not in keys:
+                    keys.append(k)
+        self.api_keys = keys
+        self.api_key = keys[0] if keys else ""
         self.model = model
         self.profile = profile
         self.feedback_likes = feedback_likes or []
         self.feedback_dislikes = feedback_dislikes or []
-        self.client = genai.Client(api_key=api_key) if api_key else None
+        self._clients = [genai.Client(api_key=k) for k in keys]
+        self._key_idx = 0
         self._last_call_ts: float = 0.0
+
+    @property
+    def client(self) -> genai.Client | None:
+        if not self._clients:
+            return None
+        return self._clients[self._key_idx]
 
     def _build_feedback_block(self) -> str:
         """Формирует компактный блок реальных оценок 👍/👎 кандидата для самообучения ИИ."""
@@ -209,6 +218,18 @@ class AIScorer:
                 err_str = str(exc)
                 is_overload = "503" in err_str or "UNAVAILABLE" in err_str
                 is_rate_limit = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str
+                is_auth_err = "401" in err_str or "403" in err_str
+                if (is_rate_limit or is_auth_err) and len(self._clients) > 1:
+                    self._key_idx = (self._key_idx + 1) % len(self._clients)
+                    logger.warning(
+                        "Gemini [%s]: ошибка %s — переключаюсь на резервный ключ #%d/%d...",
+                        label,
+                        "429" if is_rate_limit else "401/403",
+                        self._key_idx + 1,
+                        len(self._clients),
+                    )
+                    time.sleep(1.5)
+                    continue
                 wait = (3 * attempt) if is_overload else ((6 * attempt) if is_rate_limit else (2 * attempt))
                 logger.warning(
                     "Gemini сбой [%s | %s] (попытка %d/%d): %s. Пауза %dс...",
@@ -316,8 +337,32 @@ class AIScorer:
             )
             if isinstance(parsed, dict):
                 for key in ("cover_letter", "letter", "text", "message"):
-                    val = _clean_cover_letter(str(parsed.get(key) or ""))
+                    val = clean_cover_letter(str(parsed.get(key) or ""))
                     if len(val) >= 40:
+                        violations = detect_cover_letter_violations(val, vacancy.description)
+                        if violations:
+                            logger.info(
+                                "LetterGuard [%s]: найдено нарушений (%d), запускаю редактора...",
+                                vacancy.title[:35],
+                                len(violations),
+                            )
+                            fix_prompt = (
+                                f"ЧЕРНОВИК:\n{val}\n\n"
+                                f"НАРУШЕНИЯ (исправь все):\n- " + "\n- ".join(violations) + "\n\n"
+                                f"ВАКАНСИЯ:\n{vacancy.title} ({vacancy.company})\n"
+                                f"{(vacancy.description or '')[:1500]}"
+                            )
+                            fixed_parsed = self._call_json(
+                                system_prompt=EDITOR_REWRITE_PROMPT,
+                                user_prompt=fix_prompt,
+                                label=f"editor({vacancy.title[:30]})",
+                                temperature=0.35,
+                            )
+                            if isinstance(fixed_parsed, dict):
+                                for fkey in ("cover_letter", "letter", "text", "message"):
+                                    fval = clean_cover_letter(str(fixed_parsed.get(fkey) or ""))
+                                    if len(fval) >= 40:
+                                        return fval[:1100]
                         return val[:1100]
             if retry == 0:
                 time.sleep(3)

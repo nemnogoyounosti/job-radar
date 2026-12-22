@@ -11,6 +11,8 @@ from typing import Any
 
 import requests
 
+from letter_guard import vacancy_requires_human_answer
+
 logger = logging.getLogger(__name__)
 
 TG_RESERVED_PATHS = {
@@ -369,6 +371,10 @@ class TelegramNotifier:
                 f"✅ <b>Плюсы:</b> {_esc(vac.get('pros', '—'), 240)}\n"
                 f"⚠️ <b>Нюансы:</b> {_esc(vac.get('cons', '—'), 240)}\n\n"
             )
+            human_hint = vacancy_requires_human_answer(str(vac.get("description") or ""))
+            if human_hint:
+                card += f"🚨 <b>Внимание:</b> в вакансии просят ответ от руки / кодовое слово (<i>{_esc(human_hint, 100)}</i>)\n\n"
+
             cover = str(vac.get("cover_letter") or "").strip()
             if cover:
                 card += f"✉️ <b>Черновик отклика (нажми чтобы скопировать):</b>\n<code>{_esc(cover, 1100)}</code>\n\n"

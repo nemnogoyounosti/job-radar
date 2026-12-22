@@ -18,7 +18,7 @@ from typing import Any
 
 from ai_scorer import AIScorer
 from config import BASE_DIR, Settings, load_settings
-from db import VacancyDB, make_fingerprint
+from db import VacancyDB, extract_canonical_job_refs, make_fingerprint
 from exporters.file_exporter import export_csv, export_excel
 from exporters.sheets_exporter import GoogleSheetsExporter
 from exporters.telegram_notifier import TelegramNotifier
@@ -140,10 +140,11 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
 
     for vac in raw_vacancies:
         key = (vac.source, vac.external_id)
+        refs = extract_canonical_job_refs(vac.url, vac.description)
         real_comp = is_real_company(vac.company)
         fp = make_fingerprint(vac.title, vac.company) if real_comp else ""
 
-        if key in batch_keys or (real_comp and fp in batch_fps):
+        if key in batch_keys or any(ref in batch_keys for ref in refs) or (real_comp and fp in batch_fps):
             skipped_dup += 1
             continue
         if has_stop_word(vac.title, settings.stop_words):
@@ -152,11 +153,12 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
         if is_salary_too_low(vac.salary, settings.min_salary_rub):
             skipped_low_sal += 1
             continue
-        if db.is_seen(vac.source, vac.external_id, vac.title, vac.company):
+        if db.is_seen(vac.source, vac.external_id, vac.title, vac.company, vac.url, vac.description):
             skipped_dup += 1
             continue
 
         batch_keys.add(key)
+        batch_keys.update(refs)
         if real_comp:
             batch_fps.add(fp)
         fresh_vacancies.append(vac)
@@ -220,6 +222,7 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
     fb_likes, fb_dislikes = db.get_feedback_examples(limit_each=15)
     scorer = AIScorer(
         api_key="" if no_ai else settings.gemini_api_key,
+        api_keys=[] if no_ai else settings.gemini_api_keys,
         model=settings.gemini_model,
         profile=settings.profile,
         feedback_likes=fb_likes,
