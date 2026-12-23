@@ -62,14 +62,20 @@ CANDIDATE_RESUME_MARKERS = (
 )
 
 
-# Маркеры дайджестов/подборок из нескольких вакансий (отсекаются до AI)
+# Маркеры дайджестов/подборок и рекламных постов (отсекаются до AI)
 DIGEST_MARKERS = (
     "подборка",
     "вакансии за ",
+    "свежие вакансии",
+    "обзор за ",
+    "резюме за ",
+    "сегодня мы нашли",
     "дайджест",
     "топ вакансий",
-    "свежие вакансии за",
     "список вакансий",
+    "напоминалка:",
+    "гарантируем два офера",
+    "закрытый канал для своих",
 )
 
 GENERIC_TITLE_HEADERS = {
@@ -169,12 +175,16 @@ def _fetch_single_channel(
         time_el = wrap.select_one("time")
         published_at = str(time_el.get("datetime") or "") if time_el else ""
         post_url = f"https://t.me/{post_id}"
+        title = _extract_title(raw_text)
+        title_low = normalize_text(title).strip(" []:()!.,")
+        if title_low == "резюме" or title_low.startswith(("резюме ", "резюме:", "ищу работу")):
+            continue
 
         found.append(
             Vacancy(
                 source=f"tg:@{channel}",
                 external_id=post_id.replace("/", "_"),
-                title=_extract_title(raw_text),
+                title=title,
                 company=f"Telegram @{channel}",
                 url=post_url,
                 salary="См. пост",

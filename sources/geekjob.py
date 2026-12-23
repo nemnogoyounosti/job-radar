@@ -23,9 +23,9 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 def fetch_geekjob(
     keywords: list[str],
-    max_items: int = 60,
+    max_items: int = 80,
     remote_only: bool = False,
-    pages: int = 3,
+    pages: int = 5,
 ) -> list[Vacancy]:
     compiled = compile_keyword_patterns(keywords)
     results: list[Vacancy] = []

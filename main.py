@@ -61,9 +61,9 @@ def collect_vacancies(settings: Settings) -> list[Vacancy]:
     if enabled.get("habr", True):
         all_items.extend(fetch_habr(settings.queries, settings.max_per_source, settings.remote_only))
     if enabled.get("geekjob", True):
-        all_items.extend(fetch_geekjob(broad_keywords, max_items=60, remote_only=settings.remote_only))
+        all_items.extend(fetch_geekjob(broad_keywords, max_items=80, remote_only=settings.remote_only, pages=5))
     if enabled.get("getmatch", True):
-        all_items.extend(fetch_getmatch(broad_keywords, max_items=40, remote_only=settings.remote_only))
+        all_items.extend(fetch_getmatch(broad_keywords, max_items=50, remote_only=settings.remote_only))
     if enabled.get("telegram", True):
         tg_limit = max(settings.max_per_source * 2, 140)
         all_items.extend(
@@ -74,9 +74,10 @@ def collect_vacancies(settings: Settings) -> list[Vacancy]:
             fetch_hh(
                 settings.queries,
                 settings.hh_access_token,
-                settings.max_per_source,
+                max(settings.max_per_source, 130),
                 settings.remote_only,
                 fulltext_queries=settings.fulltext_queries,
+                stop_words=settings.stop_words,
             )
         )
     if enabled.get("zarplata", True):
@@ -84,9 +85,9 @@ def collect_vacancies(settings: Settings) -> list[Vacancy]:
             fetch_zarplata(
                 settings.queries,
                 settings.hh_access_token,
-                settings.max_per_source,
+                60,
                 settings.remote_only,
-                fulltext_queries=settings.fulltext_queries,
+                stop_words=settings.stop_words,
             )
         )
     if enabled.get("superjob", True):
@@ -171,7 +172,8 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
         skipped_dup,
     )
 
-    # 3. Равномерная балансировка между всеми площадками (round-robin)
+    # 3. Балансировка с приоритетом hh.ru (весовой round-robin: 3 вакансии hh на 1 с остальных площадок,
+    #    так как именно на hh больше всего целевой вёрстки, HTML, сайтов и фронтенда)
     buckets: dict[str, list[Vacancy]] = {}
     for vac in fresh_vacancies:
         bucket_key = vac.source.split(":")[0]
@@ -180,8 +182,10 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
     balanced: list[Vacancy] = []
     while any(buckets.values()):
         for key in list(buckets.keys()):
-            if buckets[key]:
-                balanced.append(buckets[key].pop(0))
+            take = 3 if key == "hh" else 1
+            for _ in range(take):
+                if buckets[key]:
+                    balanced.append(buckets[key].pop(0))
 
     max_to_analyze = limit if limit is not None else settings.max_ai_per_run
     # Берём пул с запасом (+50%), параллельно подгружаем полные описания со страниц,
@@ -309,7 +313,7 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
         for item in exported:
             db.mark_exported_sheets(item["source"], item["external_id"])
 
-    stats = db.get_stats()
+    stats = db.get_stats(settings.min_score)
     logger.info(
         "=== Готово! В базе: %d | Отправлено в TG: %d | В очереди на досыл: %d ===",
         stats["total"],

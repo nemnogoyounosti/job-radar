@@ -107,6 +107,34 @@ class VacancyDB:
                 """
             )
 
+            # Одноразовая миграция rescore_html_v1: сбрасываем неотправленные веб/HTML/вёрстка/Frontend вакансии,
+            # которым старый промпт занизил балл из-за JS/React/CMS, чтобы они переоценились по новым правилам
+            mig = conn.execute("SELECT value FROM meta WHERE key = 'rescore_html_v1'").fetchone()
+            if not mig:
+                conn.execute(
+                    """
+                    DELETE FROM vacancies
+                    WHERE sent_to_telegram = 0
+                      AND COALESCE(user_feedback, '') = ''
+                      AND score < 50
+                      AND summary NOT LIKE 'Отсеяно до AI:%'
+                      AND (
+                          title LIKE '%верст%' OR title LIKE '%Верст%'
+                          OR title LIKE '%html%'
+                          OR title LIKE '%tilda%'
+                          OR title LIKE '%тильд%' OR title LIKE '%Тильд%'
+                          OR title LIKE '%сайт%' OR title LIKE '%Сайт%'
+                          OR title LIKE '%frontend%'
+                          OR title LIKE '%фронтенд%' OR title LIKE '%Фронтенд%'
+                          OR title LIKE '%веб-разработ%' OR title LIKE '%Веб-разработ%'
+                          OR title LIKE '%web-разработ%'
+                          OR description LIKE '%html%'
+                          OR description LIKE '%верст%' OR description LIKE '%Верст%'
+                      )
+                    """
+                )
+                conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('rescore_html_v1', '1')")
+
     def is_seen(
         self,
         source: str,
@@ -290,9 +318,12 @@ class VacancyDB:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def get_stats(self) -> dict[str, int]:
+    def get_stats(self, min_score: int = 50) -> dict[str, int]:
         with self._connect() as conn:
             total = conn.execute("SELECT COUNT(*) FROM vacancies").fetchone()[0]
             sent = conn.execute("SELECT COUNT(*) FROM vacancies WHERE sent_to_telegram = 1").fetchone()[0]
-            queued = conn.execute("SELECT COUNT(*) FROM vacancies WHERE score >= 55 AND sent_to_telegram = 0").fetchone()[0]
+            queued = conn.execute(
+                "SELECT COUNT(*) FROM vacancies WHERE score >= ? AND sent_to_telegram = 0",
+                (min_score,),
+            ).fetchone()[0]
             return {"total": int(total), "sent_to_telegram": int(sent), "queued": int(queued)}
