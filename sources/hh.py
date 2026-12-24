@@ -33,32 +33,42 @@ BROWSER_HEADERS = {
 }
 
 NSK_AREA_ID = 4
+MSK_AREA_ID = 1
 NSK_AREA_MARKERS = ("новосибирск", "бердск", "кольцово", "академгородок")
 
-# (query, title_only, limit_q, period_days, area_id, force_remote, professional_role)
-PassSpec = tuple[str, bool, int, int, int | None, bool, str | None]
+# (query, title_only, limit_q, period_days, area_id, work_format, professional_role)
+PassSpec = tuple[str, bool, int, int, int | None, str | None, str | None]
 
 HH_PRIORITY_HTML_PASSES: tuple[PassSpec, ...] = (
     # Удалёнка за 30 дней: все IT-разработчики (role=96), где внутри вакансии есть HTML / вёрстка / CSS / Tilda
-    ("HTML", False, 18, 30, None, True, "96"),
-    ("верстка", False, 18, 30, None, True, "96"),
-    ("CSS", False, 10, 30, None, True, "96"),
-    ("Tilda", False, 8, 30, None, True, "96"),
+    ("HTML", False, 18, 30, None, "REMOTE", "96"),
+    ("верстка", False, 18, 30, None, "REMOTE", "96"),
+    ("CSS", False, 10, 30, None, "REMOTE", "96"),
+    ("Tilda", False, 8, 30, None, "REMOTE", "96"),
     # Удалёнка за 30 дней: контент-менеджеры / веб-мастера сайтов (role=3) с HTML или Tilda
-    ("HTML сайт", False, 8, 30, None, True, "3"),
-    ("Tilda сайт", False, 8, 30, None, True, "3"),
+    ("HTML сайт", False, 8, 30, None, "REMOTE", "3"),
+    ("Tilda сайт", False, 8, 30, None, "REMOTE", "3"),
 )
 
 NSK_PRIORITY_PASSES: tuple[PassSpec, ...] = (
     # Новосибирск (любой формат: офис / гибрид / удалёнка) за 30 дней
-    ("HTML", False, 10, 30, NSK_AREA_ID, False, "96"),
-    ("верстка", False, 8, 30, NSK_AREA_ID, False, "96"),
-    ("Tilda", False, 5, 30, NSK_AREA_ID, False, None),
-    ("верстальщик", True, 4, 30, NSK_AREA_ID, False, None),
-    ("веб-разработчик", True, 4, 30, NSK_AREA_ID, False, None),
-    ("администратор сайта", True, 4, 30, NSK_AREA_ID, False, None),
-    ("контент-менеджер сайта", True, 4, 30, NSK_AREA_ID, False, None),
-    ("Frontend", True, 5, 30, NSK_AREA_ID, False, "96"),
+    ("HTML", False, 10, 30, NSK_AREA_ID, None, "96"),
+    ("верстка", False, 8, 30, NSK_AREA_ID, None, "96"),
+    ("Tilda", False, 5, 30, NSK_AREA_ID, None, None),
+    ("верстальщик", True, 4, 30, NSK_AREA_ID, None, None),
+    ("веб-разработчик", True, 4, 30, NSK_AREA_ID, None, None),
+    ("администратор сайта", True, 4, 30, NSK_AREA_ID, None, None),
+    ("контент-менеджер сайта", True, 4, 30, NSK_AREA_ID, None, None),
+    ("Frontend", True, 5, 30, NSK_AREA_ID, None, "96"),
+)
+
+MSK_HYBRID_PASSES: tuple[PassSpec, ...] = (
+    # Москва: только гибридный формат (чистый офис в МСК отсекается)
+    ("HTML", False, 10, 14, MSK_AREA_ID, "HYBRID", "96"),
+    ("верстка", False, 10, 14, MSK_AREA_ID, "HYBRID", "96"),
+    ("веб-разработчик", True, 8, 14, MSK_AREA_ID, "HYBRID", None),
+    ("верстальщик", True, 6, 14, MSK_AREA_ID, "HYBRID", None),
+    ("Frontend", True, 6, 14, MSK_AREA_ID, "HYBRID", "96"),
 )
 
 
@@ -110,21 +120,22 @@ def _build_passes(
         passes.extend(HH_PRIORITY_HTML_PASSES)
         if not remote_only:
             passes.extend(NSK_PRIORITY_PASSES)
+            passes.extend(MSK_HYBRID_PASSES)
 
     per_query = max(4, (max_items + max(len(queries), 1) - 1) // max(len(queries), 1))
     for q in queries:
         if q:
-            passes.append((q, True, per_query, 14, None, True, None))
+            passes.append((q, True, per_query, 14, None, "REMOTE", None))
 
     # Полнотекстовые AI-маркеры ищем только внутри IT-роли 96 (чтобы не тянуть репетиторов и менеджеров Ozon)
     if source_name == "hh":
         for fq in (fulltext_queries or []):
             if fq:
-                passes.append((fq, False, 5, 7, None, True, "96"))
+                passes.append((fq, False, 5, 7, None, "REMOTE", "96"))
 
     if source_name == "zarplata" and not remote_only:
         for lq in ("верстальщик", "веб-разработчик", "администратор сайта", "контент-менеджер сайта"):
-            passes.append((lq, True, 3, 30, NSK_AREA_ID, False, None))
+            passes.append((lq, True, 3, 30, NSK_AREA_ID, None, None))
 
     return passes
 
@@ -156,7 +167,7 @@ def _fetch_via_api(
     seen_ids: set[str] = set()
     seen_company_titles: set[tuple[str, str]] = set()
 
-    for query, title_only, limit_q, period_days, area_id, force_remote, prof_role in passes:
+    for query, title_only, limit_q, period_days, area_id, work_format, prof_role in passes:
         query_items: list[Vacancy] = []
         params: dict[str, str | int] = {
             "text": query,
@@ -170,8 +181,10 @@ def _fetch_via_api(
             params["host"] = host
         if title_only:
             params["search_field"] = "name"
-        if force_remote:
+        if work_format == "REMOTE":
             params["schedule"] = "remote"
+        elif work_format == "HYBRID":
+            params["work_format"] = "HYBRID"
         if prof_role:
             params["professional_role"] = prof_role
 
@@ -214,7 +227,8 @@ def _fetch_via_api(
             desc = f"Требования: {snippet.get('requirement') or ''} Обязанности: {snippet.get('responsibility') or ''}".strip()
             schedule = (item.get("schedule") or {}).get("name") or ""
             work_fmt = ", ".join((wf.get("name") or "") for wf in (item.get("work_format") or []) if wf.get("name"))
-            fmt_label = work_fmt or schedule or ("Удалённо" if force_remote else "")
+            default_fmt = "Удалённо" if work_format == "REMOTE" else ("Гибрид" if work_format == "HYBRID" else "")
+            fmt_label = work_fmt or schedule or default_fmt
             location = f"{area} ({fmt_label})" if fmt_label else area
 
             query_items.append(
@@ -245,7 +259,7 @@ def _fetch_via_ssr(
     seen_ids: set[str] = set()
     seen_company_titles: set[tuple[str, str]] = set()
 
-    for query, title_only, limit_q, period_days, area_id, force_remote, prof_role in passes:
+    for query, title_only, limit_q, period_days, area_id, work_format, prof_role in passes:
         query_items: list[Vacancy] = []
         params: dict[str, str | int] = {
             "text": query,
@@ -256,8 +270,10 @@ def _fetch_via_ssr(
         }
         if title_only:
             params["search_field"] = "name"
-        if force_remote:
+        if work_format == "REMOTE":
             params["schedule"] = "remote"
+        elif work_format == "HYBRID":
+            params["work_format"] = "HYBRID"
         if area_id is not None:
             params["area"] = area_id
             params["L_save_area"] = "true"
@@ -305,7 +321,8 @@ def _fetch_via_ssr(
             seen_company_titles.add(ct_key)
 
             url = str((item.get("links") or {}).get("desktop") or f"{web_base}/vacancy/{ext_id}")
-            fmt = _extract_ssr_work_format(item) or ("Удалённо" if force_remote else "")
+            default_fmt = "Удалённо" if work_format == "REMOTE" else ("Гибрид" if work_format == "HYBRID" else "")
+            fmt = _extract_ssr_work_format(item) or default_fmt
             location = f"{area} ({fmt})" if fmt else area
 
             snippet = item.get("snippet") or {}

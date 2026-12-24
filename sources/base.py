@@ -202,6 +202,9 @@ ALLOWED_LOCAL_MARKERS = (
     "бердск",
 )
 
+MOSCOW_MARKERS = ("москва", "moscow")
+HYBRID_MARKERS = ("гибрид", "hybrid")
+
 NSK_SHORT_RE = re.compile(r"(?<![а-яa-z0-9])нск(?![а-яa-z0-9])")
 
 FOREIGN_OFFICE_CITIES = (
@@ -278,6 +281,14 @@ def is_wrong_city_office(location: str, title: str, description: str) -> bool:
     if any(c in full_norm for c in ALLOWED_LOCAL_MARKERS) or NSK_SHORT_RE.search(full_norm):
         return False
 
+    # Гибрид в Москве разрешён (чистый офис в Москве по-прежнему отсекается)
+    if (
+        any(m in full_norm for m in MOSCOW_MARKERS)
+        and any(h in full_norm for h in HYBRID_MARKERS)
+        and not any(neg in full_norm for neg in ("только офис", "строго офис"))
+    ):
+        return False
+
     # 1. Явный формат из локации или верхней строки "Условия/формат: ..." (hh.ru / Зарплата.ру / Getmatch)
     first_line = (description or "").split("\n", 1)[0]
     header_norm = re.sub(r"\s+", " ", normalize_text(f"{location} {first_line}")).strip()
@@ -300,8 +311,16 @@ def is_wrong_city_office(location: str, title: str, description: str) -> bool:
 
 
 BACKEND_TITLE_RE = re.compile(
-    r"(?<![a-zа-я0-9])(?:backend|back-end|бэкенд|бэкэнд|php)(?![a-zа-я0-9])"
+    r"(?<![a-zа-я0-9])(?:backend|back-end|бэкенд|бэкэнд|php[\s-]*(?:разработ\w*|программист\w*|developer|dev|инженер\w*))(?![a-zа-я0-9])"
 )
+
+WEB_STUDIO_TITLE_MARKERS: tuple[str, ...] = (
+    "веб-разработ",
+    "web-разработ",
+    "разработчик сайт",
+)
+
+WEB_MARKUP_MARKERS: tuple[str, ...] = ("верст", "figma", "html")
 
 BACKEND_FRAMEWORKS: tuple[str, ...] = (
     "laravel",
@@ -360,9 +379,12 @@ def is_backend_vacancy(title: str, description: str) -> str:
         if pat.search(full_norm):
             return fw
 
-    # 3. PHP-бэкенд в описании (верстальщиков, где PHP упоминается в связке с бэкенд-коллегой, не трогаем)
+    # 3. PHP-бэкенд в описании (верстальщиков и студийных веб-разработчиков с вёрсткой по Figma/HTML не трогаем)
     if PHP_WORD_RE.search(desc_norm) and "верстальщ" not in title_norm:
-        if any(m in desc_norm for m in PHP_BACKEND_SERVER_MARKERS):
+        is_web_studio = any(m in title_norm for m in WEB_STUDIO_TITLE_MARKERS) and any(
+            m in desc_norm for m in WEB_MARKUP_MARKERS
+        )
+        if not is_web_studio and any(m in desc_norm for m in PHP_BACKEND_SERVER_MARKERS):
             return "php+backend"
 
     return ""
