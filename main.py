@@ -16,7 +16,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ai_scorer import AIScorer
+from ai_scorer import AIScorer, ScoreResult
 from config import BASE_DIR, Settings, load_settings
 from db import VacancyDB, extract_canonical_job_refs, make_fingerprint
 from exporters.file_exporter import export_csv, export_excel
@@ -38,6 +38,7 @@ from sources.hh import fetch_hh, fetch_zarplata
 from sources.rabota import fetch_rabota
 from sources.superjob import fetch_superjob
 from sources.telegram_channels import fetch_telegram_channels
+from sources.vdhl import fetch_vdhl
 
 
 def setup_logging(settings: Settings, verbose: bool = False) -> None:
@@ -95,6 +96,10 @@ def collect_vacancies(settings: Settings) -> list[Vacancy]:
         all_items.extend(fetch_superjob(settings.queries, settings.max_per_source, settings.remote_only))
     if enabled.get("rabota", True):
         all_items.extend(fetch_rabota(settings.queries, settings.max_per_source, settings.remote_only))
+    if enabled.get("vdhl", True):
+        all_items.extend(
+            fetch_vdhl(broad_keywords, max_items=30, pages=3, stop_words=settings.stop_words)
+        )
 
     return all_items
 
@@ -304,6 +309,37 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
             )
     else:
         delivery_queue = db.get_unsent_matched(settings.min_score, limit=60)
+        # Авто-догенерация отсутствующего черновика письма перед отправкой (например, для старых score=50 из очереди)
+        if scorer.has_ai and not no_ai:
+            for item in delivery_queue[: settings.max_telegram_cards]:
+                if str(item.get("cover_letter") or "").strip():
+                    continue
+                vac_obj = Vacancy(
+                    source=str(item["source"]),
+                    external_id=str(item["external_id"]),
+                    title=str(item["title"]),
+                    company=str(item.get("company") or ""),
+                    url=str(item.get("url") or ""),
+                    salary=str(item.get("salary") or ""),
+                    location=str(item.get("location") or ""),
+                    published_at=str(item.get("published_at") or ""),
+                    description=str(item.get("description") or ""),
+                )
+                score_obj = ScoreResult(
+                    score=int(item.get("score") or 0),
+                    summary=str(item.get("summary") or ""),
+                    pros=str(item.get("pros") or ""),
+                    cons=str(item.get("cons") or ""),
+                )
+                letter = scorer.generate_cover_letter(vac_obj, score_obj)
+                if letter:
+                    item["cover_letter"] = letter
+                    db.update_cover_letter(int(item["id"]), letter)
+                    logger.info(
+                        "Догенерирован отсутствующий черновик перед отправкой: %s (id=%s)",
+                        vac_obj.title[:50],
+                        item["id"],
+                    )
         sent = notifier.send_digest(
             total_collected=len(raw_vacancies),
             new_analyzed=len(processed),

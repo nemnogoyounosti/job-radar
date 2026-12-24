@@ -309,6 +309,7 @@ sources:
     telegram: true
     hh: true
     zarplata: true
+    vdhl: true
     # SuperJob и Работа.ру блокируют зарубежные IP GitHub Actions (для локального запуска из РФ можно включить true)
     superjob: false
     rabota: false

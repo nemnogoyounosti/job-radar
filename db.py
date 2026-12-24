@@ -295,6 +295,16 @@ class VacancyDB:
                 (int(message_id or 0), source, external_id),
             )
 
+    def update_cover_letter(self, vacancy_id: int, cover_letter: str) -> None:
+        """Обновляет текст черновика отклика для существующей вакансии (авто-догенерация перед отправкой)."""
+        if not vacancy_id or not cover_letter:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE vacancies SET cover_letter = ? WHERE id = ?",
+                (cover_letter, int(vacancy_id)),
+            )
+
     def mark_exported_sheets(self, source: str, external_id: str) -> None:
         with self._connect() as conn:
             conn.execute(
