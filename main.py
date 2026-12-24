@@ -25,6 +25,7 @@ from exporters.telegram_notifier import TelegramNotifier
 from sources.base import (
     Vacancy,
     has_stop_word,
+    is_backend_vacancy,
     is_real_company,
     is_salary_too_low,
     is_wrong_city_office,
@@ -196,6 +197,7 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
     to_analyze: list[Vacancy] = []
     skipped_geo = 0
     skipped_archived = 0
+    skipped_backend = 0
     for vac in enriched_pool:
         if vac.raw_meta.get("is_archived"):
             skipped_archived += 1
@@ -207,6 +209,12 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
             if not dry_run:
                 _save_prefiltered_skip(db, vac, "Отсеяно до AI: офис не в Новосибирске без удалёнки", now_str)
             continue
+        backend_hit = is_backend_vacancy(vac.title, vac.description)
+        if backend_hit:
+            skipped_backend += 1
+            if not dry_run:
+                _save_prefiltered_skip(db, vac, f"Отсеяно до AI: бэкенд-стек ({backend_hit})", now_str)
+            continue
         if is_salary_too_low(vac.salary, settings.min_salary_rub):
             skipped_low_sal += 1
             if not dry_run:
@@ -216,11 +224,12 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
         if len(to_analyze) >= max_to_analyze:
             break
 
-    if skipped_geo or skipped_archived:
+    if skipped_geo or skipped_archived or skipped_backend:
         logger.info(
-            "Отсеяно после чтения полного текста: чужой офис=%d, архивные=%d",
+            "Отсеяно после чтения полного текста: чужой офис=%d, архивные=%d, бэкенд=%d",
             skipped_geo,
             skipped_archived,
+            skipped_backend,
         )
 
     fb_likes, fb_dislikes = db.get_feedback_examples(limit_each=15)

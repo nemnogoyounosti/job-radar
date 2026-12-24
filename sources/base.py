@@ -297,3 +297,72 @@ def is_wrong_city_office(location: str, title: str, description: str) -> bool:
             return True
 
     return False
+
+
+BACKEND_TITLE_RE = re.compile(
+    r"(?<![a-zа-я0-9])(?:backend|back-end|бэкенд|бэкэнд|php)(?![a-zа-я0-9])"
+)
+
+BACKEND_FRAMEWORKS: tuple[str, ...] = (
+    "laravel",
+    "yii2",
+    "yii",
+    "symfony",
+    "codeigniter",
+    "cakephp",
+    "phalcon",
+    "django",
+    "spring boot",
+    "asp.net",
+    "ruby on rails",
+    "nestjs",
+    "nest.js",
+    "golang",
+)
+
+BACKEND_FRAMEWORK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (fw, re.compile(rf"(?<![a-zа-я0-9]){re.escape(fw)}(?![a-zа-я0-9])"))
+    for fw in BACKEND_FRAMEWORKS
+)
+
+PHP_WORD_RE = re.compile(r"(?<![a-zа-я0-9])php(?![a-zа-я0-9])")
+
+PHP_BACKEND_SERVER_MARKERS: tuple[str, ...] = (
+    "mysql",
+    "postgresql",
+    "postgres",
+    "composer",
+    "mvc",
+    "ооп",
+    "oop",
+    "бэкенд",
+    "бэкэнд",
+    "backend",
+    "back-end",
+    "sql",
+    "rest api",
+    "серверн",
+)
+
+
+def is_backend_vacancy(title: str, description: str) -> str:
+    """Возвращает причину отсева для бэкенд-вакансий (Laravel/Yii2/Symfony/PHP-бэкенд и т.д.), либо ''."""
+    title_norm = normalize_text(title)
+    desc_norm = normalize_text(description)
+    full_norm = f"{title_norm} {desc_norm}"
+
+    # 1. Заголовок явно про бэкенд или PHP
+    if BACKEND_TITLE_RE.search(title_norm):
+        return "backend-title"
+
+    # 2. Тяжёлые бэкенд-фреймворки/языки в заголовке или описании (даже если рядом указан HTML)
+    for fw, pat in BACKEND_FRAMEWORK_PATTERNS:
+        if pat.search(full_norm):
+            return fw
+
+    # 3. PHP-бэкенд в описании (верстальщиков, где PHP упоминается в связке с бэкенд-коллегой, не трогаем)
+    if PHP_WORD_RE.search(desc_norm) and "верстальщ" not in title_norm:
+        if any(m in desc_norm for m in PHP_BACKEND_SERVER_MARKERS):
+            return "php+backend"
+
+    return ""

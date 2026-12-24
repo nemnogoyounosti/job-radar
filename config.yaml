@@ -140,6 +140,16 @@ search:
     - "laravel"
     - "symfony"
     - "yii"
+    - "yii2"
+    - "backend"
+    - "back-end"
+    - "бэкенд"
+    - "бэкэнд"
+    - "php"
+    - "django"
+    - "nestjs"
+    - "node.js"
+    - "nodejs"
     - "wordpress"
     - "вордпресс"
     - " wp "
@@ -343,4 +353,4 @@ profile: |
   3. НЕ ПОДХОДЯТ (оценка <= 25):
      - Чистые React / TypeScript / Vue / Angular SPA-вакансии БЕЗ упоминания HTML/вёрстки.
      - Email-вёрстка (верстальщик email-писем), связка «дизайнер-верстальщик» и чистые дизайнеры (UI/UX, графический, веб-дизайнер), полиграфия (книги, журналы, альбомы), карточки маркетплейсов (WB/Ozon).
-     - WordPress / WP, GetCourse / онлайн-школы, 1С, явные Senior / Lead / Архитектор, чистый бэкенд без вёрстки и без AI-native подхода (чистый PHP Laravel/Symfony, Java, C#, Go, C++, Senior ML/NLP), QA/тестирование, продажи, маркетинг, аналитика.
+     - WordPress / WP, GetCourse / онлайн-школы, 1С, явные Senior / Lead / Архитектор, бэкенд- и Fullstack-вакансии (PHP, Laravel, Yii/Yii2, Symfony, Django, Node.js, Java, C#, Go, C++, серверная разработка/БД) — ДАЖЕ ЕСЛИ в описании указаны HTML/CSS/вёрстка (score <= 15), QA/тестирование, продажи, маркетинг, аналитика.
