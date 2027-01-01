@@ -202,9 +202,6 @@ ALLOWED_LOCAL_MARKERS = (
     "бердск",
 )
 
-MOSCOW_MARKERS = ("москва", "moscow")
-HYBRID_MARKERS = ("гибрид", "hybrid")
-
 NSK_SHORT_RE = re.compile(r"(?<![а-яa-z0-9])нск(?![а-яa-z0-9])")
 
 FOREIGN_OFFICE_CITIES = (
@@ -279,14 +276,6 @@ def is_wrong_city_office(location: str, title: str, description: str) -> bool:
     # Новосибирск / Академгородок подходит в любом формате (офис/гибрид/удалёнка)
     # Короткое "нск" проверяем строго по границам слова, чтобы "миНСК" / "бряНСК" не считались Новосибирском!
     if any(c in full_norm for c in ALLOWED_LOCAL_MARKERS) or NSK_SHORT_RE.search(full_norm):
-        return False
-
-    # Гибрид в Москве разрешён (чистый офис в Москве по-прежнему отсекается)
-    if (
-        any(m in full_norm for m in MOSCOW_MARKERS)
-        and any(h in full_norm for h in HYBRID_MARKERS)
-        and not any(neg in full_norm for neg in ("только офис", "строго офис"))
-    ):
         return False
 
     # 1. Явный формат из локации или верхней строки "Условия/формат: ..." (hh.ru / Зарплата.ру / Getmatch)

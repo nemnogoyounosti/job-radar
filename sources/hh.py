@@ -33,21 +33,25 @@ BROWSER_HEADERS = {
 }
 
 NSK_AREA_ID = 4
-MSK_AREA_ID = 1
 NSK_AREA_MARKERS = ("новосибирск", "бердск", "кольцово", "академгородок")
 
 # (query, title_only, limit_q, period_days, area_id, work_format, professional_role)
 PassSpec = tuple[str, bool, int, int, int | None, str | None, str | None]
 
 HH_PRIORITY_HTML_PASSES: tuple[PassSpec, ...] = (
-    # Удалёнка за 30 дней: все IT-разработчики (role=96), где внутри вакансии есть HTML / вёрстка / CSS / Tilda
+    # Удалёнка за 30 дней: все IT-разработчики (role=96), где внутри вакансии есть HTML / вёрстка / CSS / Tilda / Frontend
     ("HTML", False, 18, 30, None, "REMOTE", "96"),
     ("верстка", False, 18, 30, None, "REMOTE", "96"),
     ("CSS", False, 10, 30, None, "REMOTE", "96"),
     ("Tilda", False, 8, 30, None, "REMOTE", "96"),
-    # Удалёнка за 30 дней: контент-менеджеры / веб-мастера сайтов (role=3) с HTML или Tilda
+    ("Frontend", False, 10, 30, None, "REMOTE", "96"),
+    ("Junior Frontend", False, 10, 30, None, "REMOTE", "96"),
+    # Удалёнка за 30 дней: контент-менеджеры / веб-мастера сайтов (role=3)
     ("HTML сайт", False, 8, 30, None, "REMOTE", "3"),
     ("Tilda сайт", False, 8, 30, None, "REMOTE", "3"),
+    ("контент-менеджер", False, 8, 30, None, "REMOTE", "3"),
+    # Удалёнка за 30 дней: no-code / Webflow
+    ("Webflow", False, 6, 30, None, "REMOTE", None),
 )
 
 NSK_PRIORITY_PASSES: tuple[PassSpec, ...] = (
@@ -59,16 +63,24 @@ NSK_PRIORITY_PASSES: tuple[PassSpec, ...] = (
     ("веб-разработчик", True, 4, 30, NSK_AREA_ID, None, None),
     ("администратор сайта", True, 4, 30, NSK_AREA_ID, None, None),
     ("контент-менеджер сайта", True, 4, 30, NSK_AREA_ID, None, None),
+    ("контент-менеджер", True, 5, 30, NSK_AREA_ID, None, None),
     ("Frontend", True, 5, 30, NSK_AREA_ID, None, "96"),
+    ("Junior", False, 6, 30, NSK_AREA_ID, None, "96"),
 )
 
-MSK_HYBRID_PASSES: tuple[PassSpec, ...] = (
-    # Москва: только гибридный формат (чистый офис в МСК отсекается)
-    ("HTML", False, 10, 14, MSK_AREA_ID, "HYBRID", "96"),
-    ("верстка", False, 10, 14, MSK_AREA_ID, "HYBRID", "96"),
-    ("веб-разработчик", True, 8, 14, MSK_AREA_ID, "HYBRID", None),
-    ("верстальщик", True, 6, 14, MSK_AREA_ID, "HYBRID", None),
-    ("Frontend", True, 6, 14, MSK_AREA_ID, "HYBRID", "96"),
+ZARPLATA_PRIORITY_PASSES: tuple[PassSpec, ...] = (
+    # Удалёнка за 30 дней (без шумных AI-запросов)
+    ("HTML", False, 12, 30, None, "REMOTE", "96"),
+    ("верстка", False, 12, 30, None, "REMOTE", "96"),
+    ("CSS", False, 8, 30, None, "REMOTE", "96"),
+    ("Frontend", False, 8, 30, None, "REMOTE", "96"),
+    ("Tilda", False, 6, 30, None, "REMOTE", "96"),
+)
+
+ZARPLATA_NSK_PRIORITY_PASSES: tuple[PassSpec, ...] = (
+    # Новосибирск (любой формат) за 30 дней
+    ("HTML", False, 8, 30, NSK_AREA_ID, None, "96"),
+    ("верстка", False, 8, 30, NSK_AREA_ID, None, "96"),
 )
 
 
@@ -120,7 +132,10 @@ def _build_passes(
         passes.extend(HH_PRIORITY_HTML_PASSES)
         if not remote_only:
             passes.extend(NSK_PRIORITY_PASSES)
-            passes.extend(MSK_HYBRID_PASSES)
+    elif source_name == "zarplata":
+        passes.extend(ZARPLATA_PRIORITY_PASSES)
+        if not remote_only:
+            passes.extend(ZARPLATA_NSK_PRIORITY_PASSES)
 
     per_query = max(4, (max_items + max(len(queries), 1) - 1) // max(len(queries), 1))
     for q in queries:
