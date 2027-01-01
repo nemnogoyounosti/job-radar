@@ -142,6 +142,24 @@ def _enrich_single(vac: Vacancy) -> Vacancy:
     return vac
 
 
+def is_vacancy_archived(url: str) -> bool:
+    """Повторно проверяет веб-страницу вакансии перед отправкой в Telegram на статус архива/удаления."""
+    if not url or not url.startswith("http") or "t.me/" in url:
+        return False
+    try:
+        resp = requests.get(url, headers=HEADERS, timeout=8)
+        if resp.status_code in (404, 410):
+            return True
+        if not resp.ok:
+            return False
+        soup = BeautifulSoup(resp.text, "html.parser")
+        page_low = soup.get_text(" ", strip=True).lower()
+        return any(marker in page_low for marker in ARCHIVED_MARKERS)
+    except Exception as exc:
+        logger.debug("Проверка архива не удалась для %s: %s", url, exc)
+        return False
+
+
 def enrich_vacancies(vacancies: list[Vacancy], max_workers: int = 6) -> list[Vacancy]:
     """Параллельно обогащает список вакансий полными текстами со страниц источников."""
     if not vacancies:

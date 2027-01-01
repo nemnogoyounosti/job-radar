@@ -30,7 +30,7 @@ from sources.base import (
     is_salary_too_low,
     is_wrong_city_office,
 )
-from sources.enricher import enrich_vacancies
+from sources.enricher import enrich_vacancies, is_vacancy_archived
 from sources.geekjob import fetch_geekjob
 from sources.getmatch import fetch_getmatch
 from sources.habr import fetch_habr
@@ -309,9 +309,25 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
             )
     else:
         delivery_queue = db.get_unsent_matched(settings.min_score, limit=60)
-        # Авто-догенерация отсутствующего черновика письма перед отправкой (например, для старых score=50 из очереди)
+        # Повторная проверка веб-вакансий из очереди на архив/закрытие перед отправкой
+        fresh_queue: list[dict[str, Any]] = []
+        for item in delivery_queue:
+            if len(fresh_queue) >= settings.max_telegram_cards:
+                break
+            src_prefix = str(item.get("source") or "").split(":")[0]
+            if src_prefix != "tg" and is_vacancy_archived(str(item.get("url") or "")):
+                db.mark_archived(int(item["id"]))
+                logger.info(
+                    "Пропущена архивная вакансия перед отправкой: %s (id=%s)",
+                    str(item.get("title") or "")[:50],
+                    item["id"],
+                )
+                continue
+            fresh_queue.append(item)
+
+        # Авто-догенерация отсутствующего черновика письма перед отправкой (например, для старых записей из очереди)
         if scorer.has_ai and not no_ai:
-            for item in delivery_queue[: settings.max_telegram_cards]:
+            for item in fresh_queue:
                 if str(item.get("cover_letter") or "").strip():
                     continue
                 vac_obj = Vacancy(
@@ -343,7 +359,7 @@ def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = 
         sent = notifier.send_digest(
             total_collected=len(raw_vacancies),
             new_analyzed=len(processed),
-            top_vacancies=delivery_queue,
+            top_vacancies=fresh_queue,
             max_cards=settings.max_telegram_cards,
         )
         for item in sent:

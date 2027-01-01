@@ -218,21 +218,30 @@ class VacancyDB:
             )
             return int(cur.lastrowid or 0)
 
-    def get_unsent_matched(self, min_score: int, limit: int = 50) -> list[dict[str, Any]]:
-        """Возвращает все подходящие вакансии (>= min_score), которые ещё не были отправлены в Telegram."""
+    def get_unsent_matched(self, min_score: int, limit: int = 50, max_age_days: int = 5) -> list[dict[str, Any]]:
+        """Возвращает свежие подходящие вакансии (>= min_score, не старше max_age_days дней), не отправленные в Telegram."""
+        cutoff = (datetime.now(self.tz) - timedelta(days=max_age_days)).isoformat(timespec="seconds")
         with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT id, source, external_id, title, company, salary, location, url,
                        published_at, description, score, summary, pros, cons, cover_letter, created_at
                 FROM vacancies
-                WHERE score >= ? AND sent_to_telegram = 0
+                WHERE score >= ? AND sent_to_telegram = 0 AND created_at >= ?
                 ORDER BY score DESC, id DESC
                 LIMIT ?
                 """,
-                (min_score, limit),
+                (min_score, cutoff, limit),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def mark_archived(self, vacancy_id: int) -> None:
+        """Помечает вакансию как архивную, чтобы она больше не попадала в очередь отправки."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE vacancies SET score = 0, sent_to_telegram = 1, summary = 'Отсеяно перед отправкой: вакансия в архиве' WHERE id = ?",
+                (int(vacancy_id),),
+            )
 
     def set_feedback(self, vacancy_id: int, feedback: str) -> dict[str, Any] | None:
         """Сохраняет оценку пользователя ('like' / 'dislike') для вакансии по её ID."""
@@ -328,12 +337,13 @@ class VacancyDB:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def get_stats(self, min_score: int = 50) -> dict[str, int]:
+    def get_stats(self, min_score: int = 50, max_age_days: int = 5) -> dict[str, int]:
+        cutoff = (datetime.now(self.tz) - timedelta(days=max_age_days)).isoformat(timespec="seconds")
         with self._connect() as conn:
             total = conn.execute("SELECT COUNT(*) FROM vacancies").fetchone()[0]
             sent = conn.execute("SELECT COUNT(*) FROM vacancies WHERE sent_to_telegram = 1").fetchone()[0]
             queued = conn.execute(
-                "SELECT COUNT(*) FROM vacancies WHERE score >= ? AND sent_to_telegram = 0",
-                (min_score,),
+                "SELECT COUNT(*) FROM vacancies WHERE score >= ? AND sent_to_telegram = 0 AND created_at >= ?",
+                (min_score, cutoff),
             ).fetchone()[0]
             return {"total": int(total), "sent_to_telegram": int(sent), "queued": int(queued)}

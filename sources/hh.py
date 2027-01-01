@@ -39,48 +39,48 @@ NSK_AREA_MARKERS = ("новосибирск", "бердск", "кольцово"
 PassSpec = tuple[str, bool, int, int, int | None, str | None, str | None]
 
 HH_PRIORITY_HTML_PASSES: tuple[PassSpec, ...] = (
-    # Удалёнка за 30 дней: все IT-разработчики (role=96), где внутри вакансии есть HTML / вёрстка / CSS / Tilda / Frontend
-    ("HTML", False, 18, 30, None, "REMOTE", "96"),
-    ("верстка", False, 18, 30, None, "REMOTE", "96"),
-    ("CSS", False, 10, 30, None, "REMOTE", "96"),
-    ("Tilda", False, 8, 30, None, "REMOTE", "96"),
-    ("Frontend", False, 10, 30, None, "REMOTE", "96"),
-    ("Junior Frontend", False, 10, 30, None, "REMOTE", "96"),
-    # Удалёнка за 30 дней: контент-менеджеры / веб-мастера сайтов (role=3)
-    ("HTML сайт", False, 8, 30, None, "REMOTE", "3"),
-    ("Tilda сайт", False, 8, 30, None, "REMOTE", "3"),
-    ("контент-менеджер", False, 8, 30, None, "REMOTE", "3"),
-    # Удалёнка за 30 дней: no-code / Webflow
-    ("Webflow", False, 6, 30, None, "REMOTE", None),
+    # Удалёнка за 14 дней: все IT-разработчики (role=96), где внутри вакансии есть HTML / вёрстка / CSS / Tilda / Frontend
+    ("HTML", False, 18, 14, None, "REMOTE", "96"),
+    ("верстка", False, 18, 14, None, "REMOTE", "96"),
+    ("CSS", False, 10, 14, None, "REMOTE", "96"),
+    ("Tilda", False, 8, 14, None, "REMOTE", "96"),
+    ("Frontend", False, 10, 14, None, "REMOTE", "96"),
+    ("Junior Frontend", False, 10, 14, None, "REMOTE", "96"),
+    # Удалёнка за 14 дней: контент-менеджеры / веб-мастера сайтов (role=3)
+    ("HTML сайт", False, 8, 14, None, "REMOTE", "3"),
+    ("Tilda сайт", False, 8, 14, None, "REMOTE", "3"),
+    ("контент-менеджер", False, 8, 14, None, "REMOTE", "3"),
+    # Удалёнка за 14 дней: no-code / Webflow
+    ("Webflow", False, 6, 14, None, "REMOTE", None),
 )
 
 NSK_PRIORITY_PASSES: tuple[PassSpec, ...] = (
-    # Новосибирск (любой формат: офис / гибрид / удалёнка) за 30 дней
-    ("HTML", False, 10, 30, NSK_AREA_ID, None, "96"),
-    ("верстка", False, 8, 30, NSK_AREA_ID, None, "96"),
-    ("Tilda", False, 5, 30, NSK_AREA_ID, None, None),
-    ("верстальщик", True, 4, 30, NSK_AREA_ID, None, None),
-    ("веб-разработчик", True, 4, 30, NSK_AREA_ID, None, None),
-    ("администратор сайта", True, 4, 30, NSK_AREA_ID, None, None),
-    ("контент-менеджер сайта", True, 4, 30, NSK_AREA_ID, None, None),
-    ("контент-менеджер", True, 5, 30, NSK_AREA_ID, None, None),
-    ("Frontend", True, 5, 30, NSK_AREA_ID, None, "96"),
-    ("Junior", False, 6, 30, NSK_AREA_ID, None, "96"),
+    # Новосибирск (любой формат: офис / гибрид / удалёнка) за 14 дней
+    ("HTML", False, 10, 14, NSK_AREA_ID, None, "96"),
+    ("верстка", False, 8, 14, NSK_AREA_ID, None, "96"),
+    ("Tilda", False, 5, 14, NSK_AREA_ID, None, None),
+    ("верстальщик", True, 4, 14, NSK_AREA_ID, None, None),
+    ("веб-разработчик", True, 4, 14, NSK_AREA_ID, None, None),
+    ("администратор сайта", True, 4, 14, NSK_AREA_ID, None, None),
+    ("контент-менеджер сайта", True, 4, 14, NSK_AREA_ID, None, None),
+    ("контент-менеджер", True, 5, 14, NSK_AREA_ID, None, None),
+    ("Frontend", True, 5, 14, NSK_AREA_ID, None, "96"),
+    ("Junior", False, 6, 14, NSK_AREA_ID, None, "96"),
 )
 
 ZARPLATA_PRIORITY_PASSES: tuple[PassSpec, ...] = (
-    # Удалёнка за 30 дней (без шумных AI-запросов)
-    ("HTML", False, 12, 30, None, "REMOTE", "96"),
-    ("верстка", False, 12, 30, None, "REMOTE", "96"),
-    ("CSS", False, 8, 30, None, "REMOTE", "96"),
-    ("Frontend", False, 8, 30, None, "REMOTE", "96"),
-    ("Tilda", False, 6, 30, None, "REMOTE", "96"),
+    # Удалёнка за 14 дней (без шумных AI-запросов)
+    ("HTML", False, 12, 14, None, "REMOTE", "96"),
+    ("верстка", False, 12, 14, None, "REMOTE", "96"),
+    ("CSS", False, 8, 14, None, "REMOTE", "96"),
+    ("Frontend", False, 8, 14, None, "REMOTE", "96"),
+    ("Tilda", False, 6, 14, None, "REMOTE", "96"),
 )
 
 ZARPLATA_NSK_PRIORITY_PASSES: tuple[PassSpec, ...] = (
-    # Новосибирск (любой формат) за 30 дней
-    ("HTML", False, 8, 30, NSK_AREA_ID, None, "96"),
-    ("верстка", False, 8, 30, NSK_AREA_ID, None, "96"),
+    # Новосибирск (любой формат) за 14 дней
+    ("HTML", False, 8, 14, NSK_AREA_ID, None, "96"),
+    ("верстка", False, 8, 14, NSK_AREA_ID, None, "96"),
 )
 
 
@@ -150,7 +150,7 @@ def _build_passes(
 
     if source_name == "zarplata" and not remote_only:
         for lq in ("верстальщик", "веб-разработчик", "администратор сайта", "контент-менеджер сайта"):
-            passes.append((lq, True, 3, 30, NSK_AREA_ID, None, None))
+            passes.append((lq, True, 3, 14, NSK_AREA_ID, None, None))
 
     return passes
 
